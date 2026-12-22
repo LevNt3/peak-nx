@@ -7,6 +7,7 @@
 #include <string>
 #include <algorithm>
 #include <sys/stat.h>
+#include <netinet/in.h>
 
 #include <switch.h>
 #include <deko3d.h>
@@ -20,7 +21,7 @@ constexpr uint32_t kFbNum = 2;
 constexpr uint32_t kFbWidth = 1280;
 constexpr uint32_t kFbHeight = 720;
 constexpr uint32_t kCodeMemSize = 256 * 1024;
-constexpr uint32_t kStaticCmdSize = 256 * 1024;
+constexpr uint32_t kUploadCmdSize = 64 * 1024;
 constexpr uint32_t kDynCmdSliceSize = 16 * 1024 * 1024; // 16 MiB per frame slot (~60k+ draws unculled)
 constexpr uint32_t kMaxImages = 1024;
 constexpr uint32_t kMaxSamplers = 1;
@@ -51,6 +52,32 @@ constexpr uint64_t alignUp64(uint64_t v, uint64_t a) {
     return (v + a - 1ULL) & ~(a - 1ULL);
 }
 
+void writeLogLine(const char* line, bool truncate = false) {
+    mkdir("sdmc:/switch", 0755);
+    mkdir(kBaseDir, 0755);
+    FILE* f = std::fopen(kPerfLogPath, truncate ? "w" : "a");
+    if (f) {
+        std::fprintf(f, "%s\n", line);
+        std::fflush(f);
+        std::fclose(f);
+    }
+    std::printf("%s\n", line);
+    std::fflush(stdout);
+}
+
+void onDekoDebug(void* /*userData*/, const char* context, DkResult result, const char* message) {
+    char buf[384];
+    std::snprintf(buf, sizeof(buf), "[DEKO3D] ctx=%s res=%d msg=%s",
+                  context ? context : "?", static_cast<int>(result), message ? message : "");
+    writeLogLine(buf);
+}
+
+void onCmdBufOutOfMem(void* /*userData*/, DkCmdBuf /*cmdbuf*/, size_t minReqSize) {
+    char buf[192];
+    std::snprintf(buf, sizeof(buf), "[DEKO3D] ERROR: cmdbuf out of memory (minReqSize=%zu)", minReqSize);
+    writeLogLine(buf);
+}
+
 struct SceneData {
     std::string name;
     bool loaded = false;
@@ -66,7 +93,7 @@ struct SceneData {
     DkMemBlock idxMem = nullptr;
     DkMemBlock imgMem = nullptr;
     std::vector<DkImage> images;
-    std::vector<DkResHandle> texHandles; // index 0 = white fallback, 1..N = scene textures
+    std::vector<DkResHandle> texHandles; // 0 = white fallback, 1..N = scene textures
 
     uint64_t gpuBytes = 0;
     uint64_t cpuBytes = 0;
@@ -91,10 +118,11 @@ struct App {
     DkShader vsh;
     DkShader fsh;
 
-    DkMemBlock staticCmdMem = nullptr;
-    DkCmdBuf staticCmd = nullptr;
-    DkCmdList bindFbCmds[kFbNum] = {};
+    // Dedicated one-shot upload command buffer (never shared with persistent lists)
+    DkMemBlock uploadCmdMem = nullptr;
+    DkCmdBuf uploadCmd = nullptr;
 
+    // Double-buffered per-frame command buffers
     DkMemBlock dynCmdMem[kFbNum] = {};
     DkCmdBuf dynCmd[kFbNum] = {};
     DkFence frameFences[kFbNum] = {};
@@ -113,6 +141,7 @@ struct App {
     SceneData scene;
     int sceneIndex = 0; // 0=airport, 1=level0, 2=builtin test
     bool frustumCull = true;
+    bool loggedFirstFrame = false;
 
     // Camera state (Unity LH world: +Y up, +Z forward, +X right)
     m3d::Vec3 camPos{0.0f, 12.0f, -28.0f};
@@ -128,18 +157,6 @@ struct App {
     uint32_t lastCulled = 0;
     uint64_t lastTris = 0;
 };
-
-void appendPerfLog(const char* line) {
-    mkdir("sdmc:/switch", 0755);
-    mkdir(kBaseDir, 0755);
-    FILE* f = std::fopen(kPerfLogPath, "a");
-    if (f) {
-        std::fprintf(f, "%s\n", line);
-        std::fclose(f);
-    }
-    std::printf("%s\n", line);
-    std::fflush(stdout);
-}
 
 void logSnapshot(const App& app, const char* tag) {
     char buf[384];
@@ -160,13 +177,29 @@ void logSnapshot(const App& app, const char* tag) {
         app.scene.uploadedTexCount,
         app.scene.failedTexCount
     );
-    appendPerfLog(buf);
+    writeLogLine(buf);
+}
+
+void beginUploadCmd(App& app) {
+    // Always re-attach command memory after dkCmdBufClear() so the cmdbuf is never empty
+    dkCmdBufClear(app.uploadCmd);
+    dkCmdBufAddMemory(app.uploadCmd, app.uploadCmdMem, 0, kUploadCmdSize);
+}
+
+void submitUploadCmd(App& app) {
+    DkCmdList list = dkCmdBufFinishList(app.uploadCmd);
+    if (list != 0) {
+        dkQueueSubmitCommands(app.queue, list);
+        dkQueueWaitIdle(app.queue);
+    }
 }
 
 bool loadShader(App& app, DkShader* outShader, const char* path) {
     FILE* f = std::fopen(path, "rb");
     if (!f) {
-        std::printf("ERROR: failed to open shader %s\n", path);
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "[BOOT] ERROR: failed to open shader %s", path);
+        writeLogLine(buf);
         return false;
     }
     std::fseek(f, 0, SEEK_END);
@@ -174,31 +207,46 @@ bool loadShader(App& app, DkShader* outShader, const char* path) {
     std::rewind(f);
     if (sz <= 0 || app.codeOffset + static_cast<uint32_t>(sz) + DK_SHADER_CODE_UNUSABLE_SIZE > kCodeMemSize) {
         std::fclose(f);
-        std::printf("ERROR: shader %s invalid size %ld\n", path, sz);
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "[BOOT] ERROR: shader %s invalid size %ld", path, sz);
+        writeLogLine(buf);
         return false;
     }
     uint32_t offset = app.codeOffset;
     uint8_t* dst = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(app.codeMem)) + offset;
-    std::fread(dst, 1, static_cast<size_t>(sz), f);
+    if (std::fread(dst, 1, static_cast<size_t>(sz), f) != static_cast<size_t>(sz)) {
+        std::fclose(f);
+        writeLogLine("[BOOT] ERROR: short read on shader");
+        return false;
+    }
     std::fclose(f);
     app.codeOffset += alignUp(static_cast<uint32_t>(sz), DK_SHADER_CODE_ALIGNMENT);
 
     DkShaderMaker maker;
     dkShaderMakerDefaults(&maker, app.codeMem, offset);
     dkShaderInitialize(outShader, &maker);
-    return dkShaderIsValid(outShader);
+    bool valid = dkShaderIsValid(outShader);
+    if (!valid) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "[BOOT] ERROR: dkShaderIsValid false for %s", path);
+        writeLogLine(buf);
+    }
+    return valid;
 }
 
-void initFallbackTextureAndDescriptors(App& app) {
-    // Descriptor memblock: images then samplers
+bool initFallbackTextureAndDescriptors(App& app) {
     uint32_t imgDescBytes = alignUp(kMaxImages * sizeof(DkImageDescriptor), DK_SAMPLER_DESCRIPTOR_ALIGNMENT);
     uint32_t smpDescBytes = alignUp(kMaxSamplers * sizeof(DkSamplerDescriptor), DK_SAMPLER_DESCRIPTOR_ALIGNMENT);
     uint32_t totalDesc = alignUp(imgDescBytes + smpDescBytes, DK_MEMBLOCK_ALIGNMENT);
 
     DkMemBlockMaker mb;
     dkMemBlockMakerDefaults(&mb, app.device, totalDesc);
-    mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_ZeroFillInit;
     app.descMem = dkMemBlockCreate(&mb);
+    if (!app.descMem) {
+        writeLogLine("[BOOT] ERROR: descMem allocation failed");
+        return false;
+    }
     uint8_t* base = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(app.descMem));
     DkGpuAddr baseGpu = dkMemBlockGetGpuAddr(app.descMem);
     app.imgDescs = reinterpret_cast<DkImageDescriptor*>(base);
@@ -230,28 +278,36 @@ void initFallbackTextureAndDescriptors(App& app) {
     dkMemBlockMakerDefaults(&mb, app.device, imgSize);
     mb.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
     app.fallbackTexMem = dkMemBlockCreate(&mb);
+    if (!app.fallbackTexMem) {
+        writeLogLine("[BOOT] ERROR: fallbackTexMem allocation failed");
+        return false;
+    }
     dkImageInitialize(&app.fallbackTex, &layout, app.fallbackTexMem, 0);
 
     DkImageView iv;
     dkImageViewDefaults(&iv, &app.fallbackTex);
     dkImageDescriptorInitialize(&app.imgDescs[0], &iv, false, false);
 
-    // Upload white pixel via temporary staging block
+    // Upload white pixel via temporary staging block using dedicated uploadCmd
     dkMemBlockMakerDefaults(&mb, app.device, DK_MEMBLOCK_ALIGNMENT);
-    mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
     DkMemBlock stage = dkMemBlockCreate(&mb);
+    if (!stage) {
+        writeLogLine("[BOOT] ERROR: fallback stage allocation failed");
+        return false;
+    }
     uint32_t white = 0xFFFFFFFFu;
     std::memcpy(dkMemBlockGetCpuAddr(stage), &white, 4);
 
-    dkCmdBufClear(app.staticCmd);
+    beginUploadCmd(app);
     DkCopyBuf src = { dkMemBlockGetGpuAddr(stage), 0, 0 };
     DkImageRect rect = { 0, 0, 0, 1, 1, 1 };
-    dkCmdBufCopyBufferToImage(app.staticCmd, &src, &iv, &rect, 0);
-    dkCmdBufBarrier(app.staticCmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
-    DkCmdList list = dkCmdBufFinishList(app.staticCmd);
-    dkQueueSubmitCommands(app.queue, list);
-    dkQueueWaitIdle(app.queue);
+    dkCmdBufCopyBufferToImage(app.uploadCmd, &src, &iv, &rect, 0);
+    dkCmdBufBarrier(app.uploadCmd, DkBarrier_Full,
+                    DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
+    submitUploadCmd(app);
     dkMemBlockDestroy(stage);
+    return true;
 }
 
 void destroyScene(App& app) {
@@ -278,7 +334,6 @@ void buildTestScene(App& app) {
     app.scene.isTestMesh = true;
     app.scene.loaded = true;
 
-    // Simple procedural ground grid + rocky spire so viewer always renders 3D without SD assets
     constexpr int N = 32;
     constexpr float span = 80.0f;
     std::vector<pksc::Vertex> verts;
@@ -303,7 +358,6 @@ void buildTestScene(App& app) {
             idxs.push_back(b); idxs.push_back(c); idxs.push_back(d);
         }
     }
-    // Recompute smooth vertex normals
     for (size_t i = 0; i < idxs.size(); i += 3) {
         auto& v0 = verts[idxs[i + 0]];
         auto& v1 = verts[idxs[i + 1]];
@@ -372,13 +426,22 @@ void buildTestScene(App& app) {
 bool loadPkscScene(App& app, const char* path, const char* label) {
     FILE* f = std::fopen(path, "rb");
     if (!f) {
-        std::printf("INFO: %s not found, skipping\n", path);
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "[LOAD] %s not found, skipping", path);
+        writeLogLine(buf);
         return false;
     }
 
     pksc::Header hdr{};
     if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 || std::memcmp(hdr.magic, "PKSC", 4) != 0 || hdr.version != pksc::kVersion) {
-        std::printf("ERROR: invalid PKSC header in %s\n", path);
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "[LOAD] ERROR: invalid PKSC header in %s", path);
+        writeLogLine(buf);
+        std::fclose(f);
+        return false;
+    }
+    if (hdr.vtx_blob_size == 0 || hdr.idx_blob_size == 0 || hdr.mesh_count == 0 || hdr.inst_count == 0) {
+        writeLogLine("[LOAD] ERROR: empty geometry in PKSC");
         std::fclose(f);
         return false;
     }
@@ -417,13 +480,18 @@ bool loadPkscScene(App& app, const char* path, const char* label) {
         }
     }
 
-    // Upload vertex & index buffers directly into GPU-cached memblocks
     uint32_t vbytes = alignUp(hdr.vtx_blob_size, DK_MEMBLOCK_ALIGNMENT);
     uint32_t ibytes = alignUp(hdr.idx_blob_size, DK_MEMBLOCK_ALIGNMENT);
     DkMemBlockMaker mb;
     dkMemBlockMakerDefaults(&mb, app.device, vbytes);
     mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
     app.scene.vtxMem = dkMemBlockCreate(&mb);
+    if (!app.scene.vtxMem) {
+        writeLogLine("[LOAD] ERROR: vtxMem allocation failed");
+        std::fclose(f);
+        destroyScene(app);
+        return false;
+    }
     std::fseek(f, hdr.vtx_blob_off, SEEK_SET);
     std::fread(dkMemBlockGetCpuAddr(app.scene.vtxMem), 1, hdr.vtx_blob_size, f);
     app.scene.gpuBytes += vbytes;
@@ -431,11 +499,17 @@ bool loadPkscScene(App& app, const char* path, const char* label) {
     dkMemBlockMakerDefaults(&mb, app.device, ibytes);
     mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
     app.scene.idxMem = dkMemBlockCreate(&mb);
+    if (!app.scene.idxMem) {
+        writeLogLine("[LOAD] ERROR: idxMem allocation failed");
+        std::fclose(f);
+        destroyScene(app);
+        return false;
+    }
     std::fseek(f, hdr.idx_blob_off, SEEK_SET);
     std::fread(dkMemBlockGetCpuAddr(app.scene.idxMem), 1, hdr.idx_blob_size, f);
     app.scene.gpuBytes += ibytes;
 
-    // Upload textures (capped cleanly against kMaxImages & kMaxImageVramBytes)
+    // Upload textures via dedicated uploadCmd (re-attaching memory on every upload)
     app.scene.texHandles.assign(hdr.tex_count, dkMakeTextureHandle(0, 0));
     uint32_t uploadCount = std::min<uint32_t>(hdr.tex_count, kMaxImages - 1);
     std::vector<DkImageLayout> layouts(uploadCount);
@@ -479,44 +553,48 @@ bool loadPkscScene(App& app, const char* path, const char* label) {
             app.scene.gpuBytes += imgMemSize;
             app.scene.images.resize(uploadCount);
 
-            // Upload one texture at a time through a reusable staging block to avoid peaking RAM
             uint32_t maxTexData = 0;
             for (uint32_t i = 0; i < uploadCount; ++i) {
                 if (validTex[i]) maxTexData = std::max(maxTexData, texDescs[i].data_size);
             }
             uint32_t stageSize = alignUp(std::max<uint32_t>(maxTexData, DK_MEMBLOCK_ALIGNMENT), DK_MEMBLOCK_ALIGNMENT);
             dkMemBlockMakerDefaults(&mb, app.device, stageSize);
-            mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+            mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
             DkMemBlock stage = dkMemBlockCreate(&mb);
-            uint8_t* stageCpu = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(stage));
-            DkGpuAddr stageGpu = dkMemBlockGetGpuAddr(stage);
+            if (stage) {
+                uint8_t* stageCpu = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(stage));
+                DkGpuAddr stageGpu = dkMemBlockGetGpuAddr(stage);
 
-            for (uint32_t i = 0; i < uploadCount; ++i) {
-                if (!validTex[i]) continue;
-                std::fseek(f, hdr.tex_blob_off + texDescs[i].data_offset, SEEK_SET);
-                if (std::fread(stageCpu, 1, texDescs[i].data_size, f) != texDescs[i].data_size) {
-                    app.scene.failedTexCount++;
-                    continue;
+                for (uint32_t i = 0; i < uploadCount; ++i) {
+                    if (!validTex[i]) continue;
+                    std::fseek(f, hdr.tex_blob_off + texDescs[i].data_offset, SEEK_SET);
+                    if (std::fread(stageCpu, 1, texDescs[i].data_size, f) != texDescs[i].data_size) {
+                        app.scene.failedTexCount++;
+                        continue;
+                    }
+                    dkImageInitialize(&app.scene.images[i], &layouts[i], app.scene.imgMem, static_cast<uint32_t>(offsets[i]));
+                    DkImageView iv;
+                    dkImageViewDefaults(&iv, &app.scene.images[i]);
+                    uint32_t slot = i + 1;
+                    dkImageDescriptorInitialize(&app.imgDescs[slot], &iv, false, false);
+
+                    beginUploadCmd(app);
+                    DkCopyBuf src = { stageGpu, 0, 0 };
+                    DkImageRect rect = { 0, 0, 0, texDescs[i].width, texDescs[i].height, 1 };
+                    dkCmdBufCopyBufferToImage(app.uploadCmd, &src, &iv, &rect, 0);
+                    dkCmdBufBarrier(app.uploadCmd, DkBarrier_Full,
+                                    DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
+                    submitUploadCmd(app);
+
+                    app.scene.texHandles[i] = dkMakeTextureHandle(slot, 0);
+                    app.scene.uploadedTexCount++;
                 }
-                dkImageInitialize(&app.scene.images[i], &layouts[i], app.scene.imgMem, static_cast<uint32_t>(offsets[i]));
-                DkImageView iv;
-                dkImageViewDefaults(&iv, &app.scene.images[i]);
-                uint32_t slot = i + 1;
-                dkImageDescriptorInitialize(&app.imgDescs[slot], &iv, false, false);
-
-                dkCmdBufClear(app.staticCmd);
-                DkCopyBuf src = { stageGpu, 0, 0 };
-                DkImageRect rect = { 0, 0, 0, texDescs[i].width, texDescs[i].height, 1 };
-                dkCmdBufCopyBufferToImage(app.staticCmd, &src, &iv, &rect, 0);
-                dkCmdBufBarrier(app.staticCmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
-                DkCmdList list = dkCmdBufFinishList(app.staticCmd);
-                dkQueueSubmitCommands(app.queue, list);
-                dkQueueWaitIdle(app.queue);
-
-                app.scene.texHandles[i] = dkMakeTextureHandle(slot, 0);
-                app.scene.uploadedTexCount++;
+                dkMemBlockDestroy(stage);
+            } else {
+                writeLogLine("[LOAD] WARN: texture staging allocation failed, using flat colors");
             }
-            dkMemBlockDestroy(stage);
+        } else {
+            writeLogLine("[LOAD] WARN: imgMem allocation failed, using flat colors");
         }
     }
 
@@ -541,16 +619,26 @@ void cycleScene(App& app, int dir) {
     }
 }
 
-void initGraphics(App& app) {
+bool initGraphics(App& app) {
+    writeLogLine("[BOOT] creating deko3d device");
     DkDeviceMaker dm;
     dkDeviceMakerDefaults(&dm);
     dm.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginLowerLeft;
+    dm.cbDebug = onDekoDebug;
     app.device = dkDeviceCreate(&dm);
+    if (!app.device) {
+        writeLogLine("[BOOT] ERROR: dkDeviceCreate failed");
+        return false;
+    }
 
     DkQueueMaker qm;
     dkQueueMakerDefaults(&qm, app.device);
     qm.flags = DkQueueFlags_Graphics;
     app.queue = dkQueueCreate(&qm);
+    if (!app.queue) {
+        writeLogLine("[BOOT] ERROR: dkQueueCreate failed");
+        return false;
+    }
 
     // Swapchain color targets
     DkImageLayoutMaker lm;
@@ -567,6 +655,10 @@ void initGraphics(App& app) {
     dkMemBlockMakerDefaults(&mb, app.device, alignUp(kFbNum * fbSize, DK_MEMBLOCK_ALIGNMENT));
     mb.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
     app.fbMem = dkMemBlockCreate(&mb);
+    if (!app.fbMem) {
+        writeLogLine("[BOOT] ERROR: fbMem allocation failed");
+        return false;
+    }
 
     DkImage const* scImgs[kFbNum];
     for (uint32_t i = 0; i < kFbNum; ++i) {
@@ -578,6 +670,10 @@ void initGraphics(App& app) {
     DkSwapchainMaker scm;
     dkSwapchainMakerDefaults(&scm, app.device, nwindowGetDefault(), scImgs, kFbNum);
     app.swapchain = dkSwapchainCreate(&scm);
+    if (!app.swapchain) {
+        writeLogLine("[BOOT] ERROR: dkSwapchainCreate failed");
+        return false;
+    }
 
     // Depth buffer (Z24S8)
     dkImageLayoutMakerDefaults(&lm, app.device);
@@ -591,6 +687,10 @@ void initGraphics(App& app) {
     dkMemBlockMakerDefaults(&mb, app.device, depthSize);
     mb.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
     app.depthMem = dkMemBlockCreate(&mb);
+    if (!app.depthMem) {
+        writeLogLine("[BOOT] ERROR: depthMem allocation failed");
+        return false;
+    }
     dkImageInitialize(&app.depthBuffer, &depthLayout, app.depthMem, 0);
     dkImageViewDefaults(&app.depthView, &app.depthBuffer);
 
@@ -598,34 +698,55 @@ void initGraphics(App& app) {
     dkMemBlockMakerDefaults(&mb, app.device, kCodeMemSize);
     mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code;
     app.codeMem = dkMemBlockCreate(&mb);
-    loadShader(app, &app.vsh, "romfs:/shaders/basic_vsh.dksh");
-    loadShader(app, &app.fsh, "romfs:/shaders/basic_fsh.dksh");
+    if (!app.codeMem) {
+        writeLogLine("[BOOT] ERROR: codeMem allocation failed");
+        return false;
+    }
+    if (!loadShader(app, &app.vsh, "romfs:/shaders/basic_vsh.dksh") ||
+        !loadShader(app, &app.fsh, "romfs:/shaders/basic_fsh.dksh")) {
+        return false;
+    }
+    writeLogLine("[BOOT] shaders loaded ok");
 
-    // Command buffers
+    // Dedicated upload command buffer
     DkCmdBufMaker cbm;
     dkCmdBufMakerDefaults(&cbm, app.device);
-    app.staticCmd = dkCmdBufCreate(&cbm);
-    dkMemBlockMakerDefaults(&mb, app.device, kStaticCmdSize);
+    cbm.cbAddMem = onCmdBufOutOfMem;
+    app.uploadCmd = dkCmdBufCreate(&cbm);
+    dkMemBlockMakerDefaults(&mb, app.device, kUploadCmdSize);
     mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
-    app.staticCmdMem = dkMemBlockCreate(&mb);
-    dkCmdBufAddMemory(app.staticCmd, app.staticCmdMem, 0, kStaticCmdSize);
+    app.uploadCmdMem = dkMemBlockCreate(&mb);
+    if (!app.uploadCmd || !app.uploadCmdMem) {
+        writeLogLine("[BOOT] ERROR: uploadCmd allocation failed");
+        return false;
+    }
 
+    // Per-frame dynamic command buffers
     for (uint32_t i = 0; i < kFbNum; ++i) {
-        dkCmdBufBindRenderTarget(app.staticCmd, &app.fbViews[i], &app.depthView);
-        app.bindFbCmds[i] = dkCmdBufFinishList(app.staticCmd);
-
         app.dynCmd[i] = dkCmdBufCreate(&cbm);
         dkMemBlockMakerDefaults(&mb, app.device, kDynCmdSliceSize);
         mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
         app.dynCmdMem[i] = dkMemBlockCreate(&mb);
+        if (!app.dynCmd[i] || !app.dynCmdMem[i]) {
+            writeLogLine("[BOOT] ERROR: dynCmd allocation failed");
+            return false;
+        }
     }
 
     // Shared UBO memblock (slot 0: FrameUBO, slot 1: DrawUBO — 256 B aligned each)
     dkMemBlockMakerDefaults(&mb, app.device, DK_MEMBLOCK_ALIGNMENT);
-    mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_ZeroFillInit;
     app.uboMem = dkMemBlockCreate(&mb);
+    if (!app.uboMem) {
+        writeLogLine("[BOOT] ERROR: uboMem allocation failed");
+        return false;
+    }
 
-    initFallbackTextureAndDescriptors(app);
+    if (!initFallbackTextureAndDescriptors(app)) {
+        return false;
+    }
+    writeLogLine("[BOOT] initGraphics complete");
+    return true;
 }
 
 void renderFrame(App& app, float dt) {
@@ -638,7 +759,8 @@ void renderFrame(App& app, float dt) {
     dkCmdBufClear(cmd);
     dkCmdBufAddMemory(cmd, app.dynCmdMem[slot], 0, kDynCmdSliceSize);
 
-    dkCmdBufCallList(cmd, app.bindFbCmds[slot]);
+    // Bind render target directly in this frame's command list (never stale/clobbered)
+    dkCmdBufBindRenderTarget(cmd, &app.fbViews[slot], &app.depthView);
 
     DkViewport vp = {0.0f, 0.0f, static_cast<float>(kFbWidth), static_cast<float>(kFbHeight), 0.0f, 1.0f};
     DkScissor sc = {0, 0, kFbWidth, kFbHeight};
@@ -654,6 +776,10 @@ void renderFrame(App& app, float dt) {
     dkRasterizerStateDefaults(&rast);
     rast.cullMode = DkFace_None; // Avoid culling mirrored Unity props
     dkCmdBufBindRasterizerState(cmd, &rast);
+
+    DkMultisampleState ms;
+    dkMultisampleStateDefaults(&ms);
+    dkCmdBufBindMultisampleState(cmd, &ms);
 
     DkDepthStencilState ds;
     dkDepthStencilStateDefaults(&ds);
@@ -742,6 +868,8 @@ void renderFrame(App& app, float dt) {
         }
     }
 
+    dkCmdBufBarrier(cmd, DkBarrier_Fragments, 0);
+    dkCmdBufDiscardDepthStencil(cmd);
     dkCmdBufSignalFence(cmd, &app.frameFences[slot], false);
     app.fenceSubmitted[slot] = true;
     DkCmdList list = dkCmdBufFinishList(cmd);
@@ -752,6 +880,10 @@ void renderFrame(App& app, float dt) {
     app.lastCulled = culled;
     app.lastTris = tris;
     app.lastFrameMs = dt * 1000.0f;
+    if (!app.loggedFirstFrame) {
+        app.loggedFirstFrame = true;
+        logSnapshot(app, "FIRST_FRAME");
+    }
 }
 
 void shutdownGraphics(App& app) {
@@ -764,8 +896,8 @@ void shutdownGraphics(App& app) {
         if (app.dynCmd[i]) dkCmdBufDestroy(app.dynCmd[i]);
         if (app.dynCmdMem[i]) dkMemBlockDestroy(app.dynCmdMem[i]);
     }
-    if (app.staticCmd) dkCmdBufDestroy(app.staticCmd);
-    if (app.staticCmdMem) dkMemBlockDestroy(app.staticCmdMem);
+    if (app.uploadCmd) dkCmdBufDestroy(app.uploadCmd);
+    if (app.uploadCmdMem) dkMemBlockDestroy(app.uploadCmdMem);
     if (app.codeMem) dkMemBlockDestroy(app.codeMem);
     if (app.depthMem) dkMemBlockDestroy(app.depthMem);
     if (app.swapchain) dkSwapchainDestroy(app.swapchain);
@@ -778,16 +910,34 @@ void shutdownGraphics(App& app) {
 
 int main(int argc, char* argv[]) {
     (void)argc; (void)argv;
-    socketInitializeDefault();
-    nxlinkStdio();
-    romfsInit();
+    bool useSocket = (__nxlink_host.s_addr != 0);
+    if (useSocket) {
+        socketInitializeDefault();
+        nxlinkStdio();
+    }
+    writeLogLine("=== PEAK-NX BOOT ===", true);
+
+    Result romfsRc = romfsInit();
+    if (R_FAILED(romfsRc)) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "[BOOT] ERROR: romfsInit failed 0x%x", romfsRc);
+        writeLogLine(buf);
+        if (useSocket) socketExit();
+        return 1;
+    }
 
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
 
     App app;
-    initGraphics(app);
+    if (!initGraphics(app)) {
+        writeLogLine("[BOOT] FATAL: initGraphics failed, exiting");
+        shutdownGraphics(app);
+        romfsExit();
+        if (useSocket) socketExit();
+        return 1;
+    }
 
     // Try airport.pkscn -> level0.pkscn -> built-in mountain test mesh
     if (loadPkscScene(app, "sdmc:/switch/peak-nx/airport.pkscn", "airport")) {
@@ -858,6 +1008,6 @@ int main(int argc, char* argv[]) {
     logSnapshot(app, "EXIT");
     shutdownGraphics(app);
     romfsExit();
-    socketExit();
+    if (useSocket) socketExit();
     return 0;
 }
