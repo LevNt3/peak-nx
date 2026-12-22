@@ -12,33 +12,36 @@ Reverse-engineering and porting/reimplementation feasibility workspace for the S
 
 ## Workspace Layout
 
-- `decompiled/Assembly-CSharp/` — Decompiled `Assembly-CSharp.dll` (1,165 `.cs` files, `Assembly-CSharp.csproj`)
+- `decompiled/Assembly-CSharp/` — Decompiled `Assembly-CSharp.dll` (1,165 `.cs` files)
 - `decompiled/Assembly-CSharp-firstpass/` — Decompiled `Assembly-CSharp-firstpass.dll` (16 `.cs` files, DOTween modules + glue)
+- `decompiled/<StudioAssembly>/` — All 19 custom studio/porting `.asmdef` DLLs (508 `.cs` files total):
+  - Porting/platform (10): `Managers`, `Platforms`, `PlatformProviders`, `PortningsbolagetMemory`, `SteamCommon`, `SteamManagerAssembly`, `EpicCommon`, `Photon`, `User`, `Utilities`
+  - Landfall/Zorro/world (9): `Zorro.AutoLOD`, `Zorro.ControllerSupport`, `Zorro.Core.Runtime`, `Zorro.JiggleBones`, `Zorro.PhotonUtility`, `Zorro.Settings.Runtime`, `Zorro.UI.Runtime`, `pworld`, `Ashley.MeshSplitter`
 - `inventory/managed.txt` — Sorted byte-size inventory of all 223 files in `PEAK_Data/Managed/`
 - `inventory/plugins.txt` — Sorted byte-size inventory of all 8 files in `PEAK_Data/Plugins/`
 - `docs/` — Static analysis and Switch porting assessment docs (`architecture.md`, `platform-blockers.md`, `engine-subsystems.md`)
+- `scratch/` *(gitignored)* — Local Python 3.13 venv (`scratch/.venv` with `UnityPy 1.25.4`), `inspect_assets.py`, and `asset_report.txt`
 
 ## Regenerating the Baseline
 
 ```bash
-/home/skibidilevy/.dotnet/tools/ilspycmd --nested-directories --disable-updatecheck -p \
-  -r /mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data/Managed \
-  -o decompiled/Assembly-CSharp \
-  /mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data/Managed/Assembly-CSharp.dll
-
-/home/skibidilevy/.dotnet/tools/ilspycmd --nested-directories --disable-updatecheck -p \
-  -r /mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data/Managed \
-  -o decompiled/Assembly-CSharp-firstpass \
-  /mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data/Managed/Assembly-CSharp-firstpass.dll
+for asm in Assembly-CSharp Assembly-CSharp-firstpass Managers Platforms PlatformProviders \
+  PortningsbolagetMemory SteamCommon SteamManagerAssembly EpicCommon Photon User Utilities \
+  Zorro.AutoLOD Zorro.ControllerSupport Zorro.Core.Runtime Zorro.JiggleBones \
+  Zorro.PhotonUtility Zorro.Settings.Runtime Zorro.UI.Runtime pworld Ashley.MeshSplitter; do
+  /home/skibidilevy/.dotnet/tools/ilspycmd --nested-directories --disable-updatecheck -p \
+    -r /mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data/Managed \
+    -o "decompiled/$asm" \
+    "/mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data/Managed/$asm.dll"
+done
 ```
 
-Both assemblies decompiled cleanly (exit code 0, `ilspycmd 11.3.0.10298`).
-
-> **Note on un-decompiled custom assemblies:** `PEAK_Data/Managed/` also ships custom studio/porting `.asmdef` DLLs (`Managers.dll`, `Platforms.dll`, `PlatformProviders.dll`, `PortningsbolagetMemory.dll`, `SteamCommon.dll`, `SteamManagerAssembly.dll`, `EpicCommon.dll`, `Photon.dll`, `User.dll`, `Utilities.dll`, `pworld.dll`, `Ashley.MeshSplitter.dll`, and `Zorro.*.dll`). They are listed in `inventory/managed.txt` and intentionally left un-decompiled in this baseline.
+All 21 assemblies decompiled cleanly (exit code 0, `ilspycmd 11.3.0.10298`).
 
 ## Rules
 
 - Treat `/mnt/sda1/SteamLibrary/steamapps/common/PEAK` as strictly **read-only**.
 - Do **not** decompile Unity, System, Mono, or third-party DLLs into this repository.
+- Keep `scratch/` and virtualenvs gitignored; never commit extracted game assets.
 - Keep analysis focused on **Nintendo Switch (Horizon OS, ARM64, ~3.2 GB usable RAM)** feasibility—do not assume Win32, x86_64, Steamworks, or Switch 2 hardware (even though the codebase references `RuntimePlatform.Switch2`).
-- Document platform SDKs (Steamworks, EOS, GDK) purely as porting blockers and interface boundaries; do not add DRM-bypass tooling or emulators.
+- Document platform SDKs (Steamworks, EOS, GDK, Switch) purely as porting blockers and interface boundaries; do not add DRM-bypass tooling or emulators.

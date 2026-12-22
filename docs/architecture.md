@@ -61,6 +61,26 @@ Core runtime abstractions:
   - `maps/` (16 files, `14,529,640,528` bytes): 7 unencrypted `UnityFS` v8 bundles (`levels0-31.assetbundle` through `levels192-207.assetbundle`, ~1.41–2.19 GB each) + 7 `.manifest` files + `maps` (583 B) + `maps.manifest` (625 B).
   - `SaveIcon_PS5.png` (470 KB) and `UnityServicesProjectConfiguration.json` (2.3 KB).
 
-## Un-decompiled Studio Dependencies
+## Decompiled Custom Studio Assemblies (19 DLLs, 508 `.cs` files)
 
-`Assembly-CSharp` heavily depends on `Zorro.Core.Runtime` (275 hits / 233 files), `Zorro.Settings.Runtime` (72 / 70), `pworld` (43 / 40), `Zorro.UI.Runtime` (34 / 29), `Zorro.ControllerSupport` (30 / 30), and the `Portningsbolaget` platform layer (`Managers`, `Platforms`, `Photon`, `User`, `Utilities` — 72 hits / 49 files). `Zorro.JiggleBones`, `Zorro.AutoLOD`, `Ashley.MeshSplitter`, and `PortningsbolagetMemory` have minimal or zero direct references from `Assembly-CSharp`.
+All 19 studio/porting `.asmdef` DLLs are now decompiled under `decompiled/`. Key contents:
+
+- **Portningsbolaget platform/online layer (10 DLLs, 58 `.cs` files):**
+  - `Managers` (`PlatformManager`), `Platforms` (`IPlatform`, `PlatformUtility`, `DebugPlatform`), `PlatformProviders` (`IPlatformIdentityProvider` + Steam/Xbox/PlayStation/Switch/Debug providers), `User` (`UserManager`), `Utilities` (room-code/hash helpers).
+  - `EpicCommon` (`IOnlineService`, `EpicOnlineService`, `DebugOnlineService`), `PortningsbolagetMemory` (`MemoryWrapper` P/Invoke shim exclusively for EOS SDK allocation).
+  - `Photon` (`IPhotonAuth`, `PhotonAuthManager`, `PhotonUtility` + Steam/Xbox/PlayStation/Switch/Debug auth managers).
+  - `SteamCommon` (`SteamRuntimeManager` — the active `IPlatform` on PC) and `SteamManagerAssembly` (`SteamManager` AppID `3527290`).
+- **Landfall / Zorro / world utilities (9 DLLs, 450 `.cs` files):**
+  - `Zorro.Core.Runtime` (152 `.cs` files) — core singletons, CLI console (`CLI/`), binary serialization (`Serizalization/`), `ComputeKernel`, `NativeAnimationCurve`, `DistanceDisablerJob`, `SmallShadowCheckJob`, `FileUtility`, `CubeSplitting`, `Compression`.
+  - `pworld` (168 `.cs` files) — general gameplay/math extensions (`ExtCompute`, `ExtJobs`), `PUpdate`, `PPID`, `PUI`, `PCurve`, and `PPhys/Bursted/` spring/rotator/scaler Jobs.
+  - `Zorro.Settings.Runtime` (40 `.cs` files) — `ISettingsSaveLoad`, `DefaultSettingsSaveLoad` (`PlayerPrefs`), typed settings.
+  - `Zorro.ControllerSupport` (36 `.cs` files) — `InputHandler`, `GamepadType`, glyph DB, modal navigation, `Rumble`.
+  - `Zorro.UI.Runtime` (29 `.cs` files) — UI modals/pages.
+  - `Zorro.JiggleBones` (12 `.cs` files) — Burst-compiled particle/bone chain simulation (`ParticleSimulationJob`, `ApplyDampeningAndForcesJob`, etc.).
+  - `Zorro.PhotonUtility` (6 `.cs` files) — typed custom command listeners/packages over Photon.
+  - `Zorro.AutoLOD` (3 `.cs` files) — `LODGenerator` ScriptableObject with **empty stub methods** at runtime (editor-only tool).
+  - `Ashley.MeshSplitter` (4 `.cs` files) — `MeshSplitter`/`MeshPieces` metadata holders only (editor-only tool).
+
+### Usage from `Assembly-CSharp`
+
+`Assembly-CSharp` heavily depends on `Zorro.Core.Runtime` (275 hits / 233 files), `Zorro.Settings.Runtime` (72 / 70), `pworld` (43 / 40), `Zorro.UI.Runtime` (34 / 29), `Zorro.ControllerSupport` (30 / 30), and the `Portningsbolaget` layer (72 hits / 49 files). `Zorro.AutoLOD` and `Ashley.MeshSplitter` are authoring leftovers.
