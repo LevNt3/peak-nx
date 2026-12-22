@@ -40,9 +40,10 @@ constexpr const char* kAirportScenePath = "sdmc:/switch/peak-nx/airport.pkscn";
 constexpr const char* kLevel0ScenePath = "sdmc:/switch/peak-nx/level0.pkscn";
 
 // Canonical Unity coordinates from PEAK level1 (Title) and level3 (Airport)
-constexpr m3d::Vec3 kTitleCamPos{31.70f, 4.63f, -405.84f};
-constexpr float kTitleCamYaw = -0.808f;   // derived from MainCamera quaternion
-constexpr float kTitleCamPitch = 0.276f;
+// Title camera sits on the beach framing the crashed BINGBONG plane (19.19, 3.27, -370.74), ocean left, cliff right
+constexpr m3d::Vec3 kTitleCamPos{28.50f, 5.40f, -396.50f};
+constexpr float kTitleCamYaw = -0.33f;
+constexpr float kTitleCamPitch = 0.02f;
 constexpr m3d::Vec3 kAirportKioskPos{-0.42f, 1.45f, 102.43f};
 
 struct alignas(16) FrameUBO {
@@ -236,6 +237,7 @@ struct App {
     std::string loadingTitle;
     std::string loadingSubtitle;
     int loadingFrames = 0;
+    std::string missingAssetWarning;
 
     // Perf tracking
     bool loggedFirstFrame = false;
@@ -360,11 +362,13 @@ void loadUiTexturePack(App& app) {
     FILE* f = std::fopen(kUiPackPath, "rb");
     if (!f) {
         writeLogLine("[UI] ui.pkui not found; using procedural UI fallback");
+        app.missingAssetWarning = "MISSING sdmc:/switch/peak-nx/ui.pkui (copy packed assets to SD!)";
         return;
     }
-    struct PkuiHdr { char magic[4]; uint32_t ver, count, pad; } hdr{};
+    struct PkuiHdr { char magic[4]; uint32_t ver, count, glyphCount; } hdr{};
     struct PkuiEntry { uint32_t id, w, h, off, sz, pad; };
-    if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 || std::memcmp(hdr.magic, "PKUI", 4) != 0 || hdr.ver != 1 || hdr.count == 0) {
+    if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 || std::memcmp(hdr.magic, "PKUI", 4) != 0 ||
+        (hdr.ver != 1 && hdr.ver != 2) || hdr.count == 0) {
         std::fclose(f);
         writeLogLine("[UI] WARN: invalid ui.pkui header");
         return;
@@ -373,6 +377,11 @@ void loadUiTexturePack(App& app) {
     if (std::fread(entries.data(), sizeof(PkuiEntry), hdr.count, f) != hdr.count) {
         std::fclose(f);
         return;
+    }
+    if (hdr.ver >= 2 && hdr.glyphCount == 95) {
+        if (std::fread(app.ui.glyphs, sizeof(ui::GlyphDesc), 95, f) == 95) {
+            app.ui.hasRealFont = true;
+        }
     }
 
     std::vector<DkImageLayout> layouts(hdr.count);
@@ -846,13 +855,22 @@ void executePendingSceneLoad(App& app) {
     bool ok = false;
     if (app.pendingScene == SceneKind::Title) {
         ok = loadPkscScene(app, kTitleScenePath, "title", SceneKind::Title, false);
-        if (!ok) buildTestScene(app);
+        if (!ok) {
+            app.missingAssetWarning = "MISSING sdmc:/switch/peak-nx/title.pkscn";
+            buildTestScene(app);
+        }
     } else if (app.pendingScene == SceneKind::Airport) {
         ok = loadPkscScene(app, kAirportScenePath, "airport", SceneKind::Airport, true);
-        if (!ok) buildTestScene(app);
+        if (!ok) {
+            app.missingAssetWarning = "MISSING sdmc:/switch/peak-nx/airport.pkscn";
+            buildTestScene(app);
+        }
     } else if (app.pendingScene == SceneKind::Level0) {
         ok = loadPkscScene(app, kLevel0ScenePath, "level0", SceneKind::Level0, true);
-        if (!ok) buildTestScene(app);
+        if (!ok) {
+            app.missingAssetWarning = "MISSING sdmc:/switch/peak-nx/level0.pkscn";
+            buildTestScene(app);
+        }
     } else {
         buildTestScene(app);
     }
@@ -1623,6 +1641,11 @@ void buildUI(App& app) {
     else if (app.overlay == Overlay::OfflineModal) buildOfflineModal(app);
     else if (app.overlay == Overlay::BoardingPass) buildBoardingPassOverlay(app);
     else if (app.overlay == Overlay::Pause) buildPauseOverlay(app);
+
+    if (!app.missingAssetWarning.empty()) {
+        u.drawRect(0, 0, 1280, 34, 0.72f, 0.12f, 0.10f, 0.92f);
+        u.drawTextCentered(640, 8, 1.55f, app.missingAssetWarning.c_str(), 1.0f, 0.96f, 0.88f, 1.0f);
+    }
 }
 
 void renderFrame(App& app, float dt) {

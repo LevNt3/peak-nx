@@ -27,8 +27,16 @@ enum UiTexId : uint32_t {
     kTexScoutHiker = 5,
     kTexDiscord = 6,
     kTexWood = 7,
-    kTexCount = 8,
+    kTexFontPangolin = 8,
+    kTexUiBanner = 9,
+    kTexCount = 10,
 };
+
+struct GlyphDesc {
+    float u0, v0, u1, v1;
+    float w, h, xoff, yoff, xadv;
+};
+static_assert(sizeof(GlyphDesc) == 36);
 
 struct UiVertex {
     float x, y;
@@ -150,6 +158,10 @@ struct UiBatcher {
     uint32_t uiTexH[kTexCount] = {};
     bool hasUiTex[kTexCount] = {};
 
+    // Proportional font baked from PEAK's real Pangolin-Regular TTF (ui.pkui v2)
+    bool hasRealFont = false;
+    GlyphDesc glyphs[95] = {};
+
     std::vector<UiVertex> verts;
     std::vector<UiBatch> batches;
 
@@ -196,11 +208,45 @@ struct UiBatcher {
 
     float measureText(const char* s, float scale) const {
         if (!s) return 0.0f;
+        if (hasRealFont && hasUiTex[kTexFontPangolin]) {
+            float pxH = 12.5f * scale;
+            float w = 0.0f;
+            for (const char* p = s; *p && *p != '\n'; ++p) {
+                unsigned char ch = static_cast<unsigned char>(*p);
+                if (ch < 32 || ch > 126) ch = '?';
+                w += glyphs[ch - 32].xadv * pxH;
+            }
+            return w;
+        }
         return static_cast<float>(std::strlen(s)) * 8.0f * scale;
     }
 
     void drawTextRaw(float x, float y, float scale, const char* s, float r, float g, float b, float a) {
-        if (!s || !fontTex) return;
+        if (!s) return;
+        if (hasRealFont && hasUiTex[kTexFontPangolin]) {
+            float pxH = 12.5f * scale;
+            float cx = x;
+            float cy = y - pxH * 0.22f; // visually align with 8*scale top box
+            DkResHandle ftex = uiTex[kTexFontPangolin];
+            for (const char* p = s; *p; ++p) {
+                unsigned char ch = static_cast<unsigned char>(*p);
+                if (ch == '\n') {
+                    cx = x;
+                    cy += pxH * 1.15f;
+                    continue;
+                }
+                if (ch < 32 || ch > 126) ch = '?';
+                const auto& gl = glyphs[ch - 32];
+                if (gl.w > 0.0f && gl.h > 0.0f) {
+                    pushQuad(ftex, cx + gl.xoff * pxH, cy + gl.yoff * pxH,
+                             gl.w * pxH, gl.h * pxH,
+                             gl.u0, gl.v0, gl.u1, gl.v1, r, g, b, a);
+                }
+                cx += gl.xadv * pxH;
+            }
+            return;
+        }
+        if (!fontTex) return;
         float cx = x;
         float adv = 8.0f * scale;
         float gh = 8.0f * scale;
@@ -237,6 +283,7 @@ struct UiBatcher {
     void drawTextCentered(float cx, float y, float scale, const char* s, float r, float g, float b, float a, bool shadow = true) {
         if (!s) return;
         float lineY = y;
+        float lineStep = (hasRealFont && hasUiTex[kTexFontPangolin]) ? (12.5f * scale * 1.15f) : (8.0f * scale * 1.45f);
         const char* p = s;
         while (*p) {
             const char* nl = std::strchr(p, '\n');
@@ -245,9 +292,9 @@ struct UiBatcher {
             size_t n = std::min(len, sizeof(line) - 1);
             std::memcpy(line, p, n);
             line[n] = '\0';
-            float w = static_cast<float>(n) * 8.0f * scale;
+            float w = measureText(line, scale);
             drawText(cx - w * 0.5f, lineY, scale, line, r, g, b, a, shadow);
-            lineY += 8.0f * scale * 1.45f;
+            lineY += lineStep;
             if (!nl) break;
             p = nl + 1;
         }
