@@ -72,6 +72,18 @@ struct Mat4 {
         return r;
     }
 
+    // Left-handed orthographic (depth 0..1) for directional sun shadow map
+    static Mat4 orthoLH_ZO(float left, float right, float bottom, float top, float zNear, float zFar) {
+        Mat4 r = identity();
+        r.m[0]  = 2.0f / (right - left);
+        r.m[5]  = 2.0f / (top - bottom);
+        r.m[10] = 1.0f / (zFar - zNear);
+        r.m[12] = -(right + left) / (right - left);
+        r.m[13] = -(top + bottom) / (top - bottom);
+        r.m[14] = -zNear / (zFar - zNear);
+        return r;
+    }
+
     static Mat4 lookAtLH(const Vec3& eye, const Vec3& target, const Vec3& up) {
         Vec3 f = normalize(target - eye);
         Vec3 s = normalize(cross(up, f));

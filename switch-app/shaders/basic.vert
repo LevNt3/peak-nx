@@ -6,8 +6,12 @@ layout (location = 2) in vec2 inUV;
 
 layout (std140, binding = 0) uniform FrameUBO {
     mat4 uViewProj;
-    vec4 uSunDir;
-    vec4 uEyePos;
+    mat4 uLightViewProj;
+    vec4 uSunDir;   // xyz = sunDir, w = time
+    vec4 uEyePos;   // xyz = eyePos, w = fogEnd
+    vec4 uCamRight; // xyz = right, w = tanHalfFov * aspect
+    vec4 uCamUp;    // xyz = up, w = tanHalfFov
+    vec4 uCamFwd;   // xyz = fwd, w = fogStart
 };
 
 layout (std140, binding = 1) uniform DrawUBO {
@@ -21,13 +25,14 @@ layout (std140, binding = 1) uniform DrawUBO {
 layout (location = 0) out vec3 outWorldNormal;
 layout (location = 1) out vec2 outUV;
 layout (location = 2) out vec3 outWorldPos;
+layout (location = 3) out vec4 outLightPos;
 
 void main()
 {
     vec4 worldPos = uModel * vec4(inPos, 1.0);
     gl_Position = uViewProj * worldPos;
     outWorldPos = worldPos.xyz;
-    // Assume mostly uniform scale for vertical slice normals
     outWorldNormal = normalize(mat3(uModel) * inNormal);
     outUV = inUV * uUvScale.xy;
+    outLightPos = uLightViewProj * worldPos;
 }

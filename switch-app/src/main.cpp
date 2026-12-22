@@ -29,8 +29,10 @@ constexpr uint32_t kCodeMemSize = 256 * 1024;
 constexpr uint32_t kUploadCmdSize = 64 * 1024;
 constexpr uint32_t kDynCmdSliceSize = 16 * 1024 * 1024;
 constexpr uint32_t kMaxImages = 2048;
-constexpr uint32_t kMaxSamplers = 2; // 0 = linear repeat, 1 = linear clamp-to-edge (SDF font + UI sprites)
+constexpr uint32_t kMaxSamplers = 2; // 0 = linear repeat, 1 = linear clamp-to-edge (SDF font + UI sprites + shadow map)
+constexpr uint32_t kSlotShadowMap = 63;
 constexpr uint32_t kSceneTexSlotBase = 64;
+constexpr uint32_t kShadowMapSize = 1024;
 constexpr uint64_t kMaxImageVramBytes = 1536ULL * 1024ULL * 1024ULL;
 
 constexpr const char* kBaseDir = "sdmc:/switch/peak-nx";
@@ -49,8 +51,12 @@ constexpr m3d::Vec3 kAirportKioskPos{-0.42f, 1.45f, 102.43f};
 
 struct alignas(16) FrameUBO {
     float viewProj[16];
-    float sunDir[4];
-    float eyePos[4];
+    float lightViewProj[16];
+    float sunDir[4];   // xyz = sunDir, w = time
+    float eyePos[4];   // xyz = eyePos, w = fogEnd
+    float camRight[4]; // xyz = right, w = tanHalfFov * aspect
+    float camUp[4];    // xyz = up, w = tanHalfFov
+    float camFwd[4];   // xyz = fwd, w = fogStart
 };
 static_assert(sizeof(FrameUBO) <= DK_UNIFORM_BUF_ALIGNMENT);
 
@@ -176,10 +182,20 @@ struct App {
     DkImage depthBuffer;
     DkImageView depthView;
 
+    DkMemBlock shadowMem = nullptr;
+    DkImage shadowTex;
+    DkImageView shadowRenderView;
+    DkImageView shadowReadView;
+    DkResHandle shadowHandle = 0;
+
     DkMemBlock codeMem = nullptr;
     uint32_t codeOffset = 0;
     DkShader vsh;
     DkShader fsh;
+    DkShader shadowVsh;
+    DkShader shadowFsh;
+    DkShader skyVsh;
+    DkShader skyFsh;
     DkShader uiVsh;
     DkShader uiFsh;
 
@@ -522,6 +538,10 @@ bool initDescriptorsAndBaseTextures(App& app) {
     }
     app.ui.whiteTex = dkMakeTextureHandle(ui::kSlotWhite, 0);
 
+    // Register real-time directional sun shadow map descriptor in slot 63 (linear clamp sampler 1)
+    dkImageDescriptorInitialize(&app.imgDescs[kSlotShadowMap], &app.shadowReadView, false, false);
+    app.shadowHandle = dkMakeTextureHandle(kSlotShadowMap, 1);
+
     loadPkuiPack(app);
     return true;
 }
@@ -833,6 +853,30 @@ bool initGraphics(App& app) {
     dkImageInitialize(&app.depthBuffer, &depthLayout, app.depthMem, 0);
     dkImageViewDefaults(&app.depthView, &app.depthBuffer);
 
+    // 1024x1024 directional sun shadow map (Z24S8 depth texture)
+    dkImageLayoutMakerDefaults(&lm, app.device);
+    lm.type = DkImageType_2D;
+    lm.flags = DkImageFlags_UsageRender;
+    lm.format = DkImageFormat_Z24S8;
+    lm.dimensions[0] = kShadowMapSize;
+    lm.dimensions[1] = kShadowMapSize;
+    lm.dimensions[2] = 1;
+    lm.mipLevels = 1;
+    DkImageLayout shadowLayout;
+    dkImageLayoutInitialize(&shadowLayout, &lm);
+    uint32_t shadowSize = alignUp(static_cast<uint32_t>(dkImageLayoutGetSize(&shadowLayout)), DK_MEMBLOCK_ALIGNMENT);
+    dkMemBlockMakerDefaults(&mb, app.device, shadowSize);
+    mb.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
+    app.shadowMem = dkMemBlockCreate(&mb);
+    if (!app.shadowMem) return false;
+    dkImageInitialize(&app.shadowTex, &shadowLayout, app.shadowMem, 0);
+    dkImageViewDefaults(&app.shadowRenderView, &app.shadowTex);
+    dkImageViewDefaults(&app.shadowReadView, &app.shadowTex);
+    app.shadowReadView.swizzle[0] = DkImageSwizzle_Red;
+    app.shadowReadView.swizzle[1] = DkImageSwizzle_Red;
+    app.shadowReadView.swizzle[2] = DkImageSwizzle_Red;
+    app.shadowReadView.swizzle[3] = DkImageSwizzle_One;
+
     dkMemBlockMakerDefaults(&mb, app.device, kCodeMemSize);
     mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code;
     app.codeMem = dkMemBlockCreate(&mb);
@@ -840,6 +884,10 @@ bool initGraphics(App& app) {
 
     if (!loadShader(app, &app.vsh, "romfs:/shaders/basic_vsh.dksh") ||
         !loadShader(app, &app.fsh, "romfs:/shaders/basic_fsh.dksh") ||
+        !loadShader(app, &app.shadowVsh, "romfs:/shaders/shadow_vsh.dksh") ||
+        !loadShader(app, &app.shadowFsh, "romfs:/shaders/shadow_fsh.dksh") ||
+        !loadShader(app, &app.skyVsh, "romfs:/shaders/sky_vsh.dksh") ||
+        !loadShader(app, &app.skyFsh, "romfs:/shaders/sky_fsh.dksh") ||
         !loadShader(app, &app.uiVsh, "romfs:/shaders/ui_vsh.dksh") ||
         !loadShader(app, &app.uiFsh, "romfs:/shaders/ui_fsh.dksh")) {
         return false;
@@ -893,6 +941,7 @@ void shutdownGraphics(App& app) {
     if (app.uploadCmd) dkCmdBufDestroy(app.uploadCmd);
     if (app.uploadCmdMem) dkMemBlockDestroy(app.uploadCmdMem);
     if (app.codeMem) dkMemBlockDestroy(app.codeMem);
+    if (app.shadowMem) dkMemBlockDestroy(app.shadowMem);
     if (app.depthMem) dkMemBlockDestroy(app.depthMem);
     if (app.swapchain) dkSwapchainDestroy(app.swapchain);
     if (app.fbMem) dkMemBlockDestroy(app.fbMem);
@@ -1318,14 +1367,6 @@ void renderFrame(App& app, float dt) {
     DkCmdBuf cmd = app.dynCmd[slot];
     dkCmdBufClear(cmd);
     dkCmdBufAddMemory(cmd, app.dynCmdMem[slot], 0, kDynCmdSliceSize);
-    dkCmdBufBindRenderTarget(cmd, &app.fbViews[slot], &app.depthView);
-
-    DkViewport vp = {0.0f, 0.0f, static_cast<float>(kFbWidth), static_cast<float>(kFbHeight), 0.0f, 1.0f};
-    DkScissor sc = {0, 0, kFbWidth, kFbHeight};
-    dkCmdBufSetViewports(cmd, 0, &vp, 1);
-    dkCmdBufSetScissors(cmd, 0, &sc, 1);
-    dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0.55f, 0.78f, 0.84f, 1.0f);
-    dkCmdBufClearDepthStencil(cmd, true, 1.0f, 0xFF, 0);
 
     dkCmdBufBindImageDescriptorSet(cmd, app.imgDescAddr, kMaxImages);
     dkCmdBufBindSamplerDescriptorSet(cmd, app.smpDescAddr, kMaxSamplers);
@@ -1334,6 +1375,152 @@ void renderFrame(App& app, float dt) {
     uint64_t tris = 0;
 
     bool draw3d = (app.state == AppState::Title || app.state == AppState::FirstTimeSetup || app.state == AppState::Playing);
+    DkGpuAddr uboBase = dkMemBlockGetGpuAddr(app.uboMem);
+    DkGpuAddr frameUboAddr = uboBase;
+    DkGpuAddr drawUboAddr = uboBase + DK_UNIFORM_BUF_ALIGNMENT;
+
+    m3d::Vec3 camPos = app.player.feetPos;
+    float yaw = app.player.yaw, pitch = app.player.pitch, fovDeg = app.settings.fov;
+    if (app.state == AppState::Title || app.state == AppState::FirstTimeSetup) {
+        camPos = kTitleCamPos;
+        yaw = kTitleCamYaw + std::sin(app.stateTime * 0.25f) * 0.02f;
+        pitch = kTitleCamPitch + std::cos(app.stateTime * 0.19f) * 0.01f;
+        fovDeg = 70.0f;
+    } else {
+        camPos.y += 1.52f;
+    }
+
+    float cp = std::cos(pitch), sp = std::sin(pitch);
+    float cy = std::cos(yaw), sy = std::sin(yaw);
+    m3d::Vec3 forward = m3d::normalize({sy * cp, sp, cy * cp});
+    m3d::Vec3 camRight = m3d::normalize(m3d::cross({0.0f, 1.0f, 0.0f}, forward));
+    m3d::Vec3 camUp = m3d::cross(forward, camRight);
+
+    // Scene-specific render distance & fog matched so fog 100% hides the cull edge!
+    float fogStart = 45.0f, fogEnd = 285.0f, zFar = 340.0f;
+    if (app.scene.kind == SceneKind::Title) {
+        fogStart = 90.0f; fogEnd = 520.0f; zFar = 700.0f;
+    } else if (app.scene.kind == SceneKind::Airport) {
+        fogStart = 120.0f; fogEnd = 620.0f; zFar = 800.0f;
+    }
+
+    float aspect = static_cast<float>(kFbWidth) / kFbHeight;
+    float fovRad = fovDeg * 3.14159265f / 180.0f;
+    float tanHalfFov = std::tan(fovRad * 0.5f);
+    m3d::Mat4 view = m3d::Mat4::lookAtLH(camPos, camPos + forward, {0.0f, 1.0f, 0.0f});
+    m3d::Mat4 proj = m3d::Mat4::perspectiveLH_ZO(fovRad, aspect, 0.20f, zFar);
+    m3d::Mat4 vpMat = m3d::Mat4::mul(proj, view);
+    m3d::Frustum frustum = m3d::Frustum::fromVP(vpMat);
+
+    // Texel-snapped directional sun shadow box (110m x 110m around player)
+    m3d::Vec3 sunDir = m3d::normalize({0.48f, 0.76f, 0.44f});
+    m3d::Vec3 flatFwd = m3d::normalize({sy, 0.0f, cy});
+    m3d::Vec3 shTarget = camPos + flatFwd * 24.0f;
+    constexpr float kShadowRadius = 56.0f;
+    constexpr float kShadowSnap = (2.0f * kShadowRadius) / kShadowMapSize;
+    shTarget.x = std::floor(shTarget.x / kShadowSnap) * kShadowSnap;
+    shTarget.y = std::floor(shTarget.y / kShadowSnap) * kShadowSnap;
+    shTarget.z = std::floor(shTarget.z / kShadowSnap) * kShadowSnap;
+    m3d::Mat4 lightView = m3d::Mat4::lookAtLH(shTarget + sunDir * 110.0f, shTarget, {0.0f, 1.0f, 0.0f});
+    m3d::Mat4 lightProj = m3d::Mat4::orthoLH_ZO(-kShadowRadius, kShadowRadius, -kShadowRadius, kShadowRadius, 5.0f, 260.0f);
+    m3d::Mat4 lightVP = m3d::Mat4::mul(lightProj, lightView);
+
+    FrameUBO fubo{};
+    std::memcpy(fubo.viewProj, vpMat.m, sizeof(fubo.viewProj));
+    std::memcpy(fubo.lightViewProj, lightVP.m, sizeof(fubo.lightViewProj));
+    fubo.sunDir[0] = sunDir.x; fubo.sunDir[1] = sunDir.y; fubo.sunDir[2] = sunDir.z; fubo.sunDir[3] = app.stateTime;
+    fubo.eyePos[0] = camPos.x; fubo.eyePos[1] = camPos.y; fubo.eyePos[2] = camPos.z; fubo.eyePos[3] = fogEnd;
+    fubo.camRight[0] = camRight.x; fubo.camRight[1] = camRight.y; fubo.camRight[2] = camRight.z; fubo.camRight[3] = tanHalfFov * aspect;
+    fubo.camUp[0] = camUp.x; fubo.camUp[1] = camUp.y; fubo.camUp[2] = camUp.z; fubo.camUp[3] = tanHalfFov;
+    fubo.camFwd[0] = forward.x; fubo.camFwd[1] = forward.y; fubo.camFwd[2] = forward.z; fubo.camFwd[3] = fogStart;
+
+    dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 0, frameUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
+    dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, frameUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
+    dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 1, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
+    dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
+    dkCmdBufPushConstants(cmd, frameUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(fubo), &fubo);
+
+    // ---------- Pass 0: Real-Time Directional Sun Shadow Map (1024x1024 Z24S8) ----------
+    if (draw3d && app.scene.loaded && app.scene.vtxMem && app.scene.idxMem) {
+        dkCmdBufBindRenderTargets(cmd, nullptr, 0, &app.shadowRenderView);
+        DkViewport svp = {0.0f, 0.0f, static_cast<float>(kShadowMapSize), static_cast<float>(kShadowMapSize), 0.0f, 1.0f};
+        DkScissor ssc = {0, 0, kShadowMapSize, kShadowMapSize};
+        dkCmdBufSetViewports(cmd, 0, &svp, 1);
+        dkCmdBufSetScissors(cmd, 0, &ssc, 1);
+        dkCmdBufClearDepthStencil(cmd, true, 1.0f, 0, 0);
+
+        DkShader const* shShaders[2] = {&app.shadowVsh, &app.shadowFsh};
+        dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shShaders, 2);
+        DkRasterizerState sRast; dkRasterizerStateDefaults(&sRast);
+        sRast.cullMode = DkFace_None;
+        sRast.depthBiasEnableMask = DkPolygonFlag_Fill;
+        dkCmdBufBindRasterizerState(cmd, &sRast);
+        dkCmdBufSetDepthBias(cmd, 2.0f, 0.0f, 2.5f);
+        DkMultisampleState sMs; dkMultisampleStateDefaults(&sMs);
+        dkCmdBufBindMultisampleState(cmd, &sMs);
+        DkDepthStencilState sDs; dkDepthStencilStateDefaults(&sDs);
+        dkCmdBufBindDepthStencilState(cmd, &sDs);
+        DkColorState sCs; dkColorStateDefaults(&sCs);
+        dkCmdBufBindColorState(cmd, &sCs);
+        DkColorWriteState sCws; dkColorWriteStateDefaults(&sCws);
+        sCws.masks = 0;
+        dkCmdBufBindColorWriteState(cmd, &sCws);
+
+        DkVtxAttribState sAttrib = {0, 0, offsetof(pksc::Vertex, pos), DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0};
+        DkVtxBufferState sVbuf = {sizeof(pksc::Vertex), 0};
+        dkCmdBufBindVtxAttribState(cmd, &sAttrib, 1);
+        dkCmdBufBindVtxBufferState(cmd, &sVbuf, 1);
+        dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.scene.vtxMem), dkMemBlockGetSize(app.scene.vtxMem));
+        dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.scene.idxMem));
+
+        const float shBox = kShadowRadius + 16.0f;
+        for (const auto& inst : app.scene.instances) {
+            uint32_t mflags = app.scene.mats[inst.mat_id].flags;
+            if (mflags & (pksc::kMatFlagTransparent | pksc::kMatFlagWater)) continue;
+            if (inst.world_aabb_max[0] < shTarget.x - shBox || inst.world_aabb_min[0] > shTarget.x + shBox ||
+                inst.world_aabb_max[1] < shTarget.y - 90.0f || inst.world_aabb_min[1] > shTarget.y + 110.0f ||
+                inst.world_aabb_max[2] < shTarget.z - shBox || inst.world_aabb_min[2] > shTarget.z + shBox) {
+                continue;
+            }
+            const auto& mesh = app.scene.meshes[inst.mesh_id];
+            DrawUBO dubo{};
+            std::memcpy(dubo.model, inst.world_mat, sizeof(dubo.model));
+            dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, 64, &dubo);
+            dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, mesh.idx_count, 1, mesh.idx_offset, static_cast<int32_t>(mesh.vtx_offset), 0);
+        }
+
+        // Flush shadow map writes to texture cache before main pass reads uShadowMap
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    }
+
+    // ---------- Bind Main Swapchain Render Target ----------
+    dkCmdBufBindRenderTarget(cmd, &app.fbViews[slot], &app.depthView);
+    DkViewport vp = {0.0f, 0.0f, static_cast<float>(kFbWidth), static_cast<float>(kFbHeight), 0.0f, 1.0f};
+    DkScissor sc = {0, 0, kFbWidth, kFbHeight};
+    dkCmdBufSetViewports(cmd, 0, &vp, 1);
+    dkCmdBufSetScissors(cmd, 0, &sc, 1);
+    dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0.67f, 0.85f, 0.88f, 1.0f);
+    dkCmdBufClearDepthStencil(cmd, true, 1.0f, 0xFF, 0);
+
+    // ---------- Pass 1: PEAK Stylized Sky Dome + Sun + Clouds ----------
+    if (draw3d) {
+        DkShader const* skyShaders[2] = {&app.skyVsh, &app.skyFsh};
+        dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, skyShaders, 2);
+        DkRasterizerState rast; dkRasterizerStateDefaults(&rast); rast.cullMode = DkFace_None;
+        dkCmdBufBindRasterizerState(cmd, &rast);
+        DkMultisampleState ms; dkMultisampleStateDefaults(&ms);
+        dkCmdBufBindMultisampleState(cmd, &ms);
+        DkDepthStencilState dsSky; dkDepthStencilStateDefaults(&dsSky);
+        dsSky.depthTestEnable = false; dsSky.depthWriteEnable = false;
+        dkCmdBufBindDepthStencilState(cmd, &dsSky);
+        DkColorState cs; dkColorStateDefaults(&cs);
+        dkCmdBufBindColorState(cmd, &cs);
+        DkColorWriteState cws; dkColorWriteStateDefaults(&cws);
+        dkCmdBufBindColorWriteState(cmd, &cws);
+        dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+    }
+
+    // ---------- Pass 2: 3D Scene (Shadowed + Micro-Bump + Rim + Dense Fog) ----------
     if (draw3d && app.scene.loaded && app.scene.vtxMem && app.scene.idxMem) {
         DkShader const* shaders[2] = {&app.vsh, &app.fsh};
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
@@ -1358,42 +1545,9 @@ void renderFrame(App& app, float dt) {
         dkCmdBufBindVtxAttribState(cmd, attribs, 3);
         dkCmdBufBindVtxBufferState(cmd, &vbufState, 1);
 
-        DkGpuAddr uboBase = dkMemBlockGetGpuAddr(app.uboMem);
-        DkGpuAddr frameUboAddr = uboBase;
-        DkGpuAddr drawUboAddr = uboBase + DK_UNIFORM_BUF_ALIGNMENT;
-        dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 0, frameUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
-        dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, frameUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
-        dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 1, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
-        dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
-
-        m3d::Vec3 camPos = app.player.feetPos;
-        float yaw = app.player.yaw, pitch = app.player.pitch, fovDeg = app.settings.fov;
-        if (app.state == AppState::Title || app.state == AppState::FirstTimeSetup) {
-            camPos = kTitleCamPos;
-            yaw = kTitleCamYaw + std::sin(app.stateTime * 0.25f) * 0.02f;
-            pitch = kTitleCamPitch + std::cos(app.stateTime * 0.19f) * 0.01f;
-            fovDeg = 70.0f;
-        } else {
-            camPos.y += 1.52f;
-        }
-
-        float cp = std::cos(pitch), sp = std::sin(pitch);
-        float cy = std::cos(yaw), sy = std::sin(yaw);
-        m3d::Vec3 forward = m3d::normalize({sy * cp, sp, cy * cp});
-        m3d::Mat4 view = m3d::Mat4::lookAtLH(camPos, camPos + forward, {0.0f, 1.0f, 0.0f});
-        m3d::Mat4 proj = m3d::Mat4::perspectiveLH_ZO(fovDeg * 3.14159265f / 180.0f,
-                                                     static_cast<float>(kFbWidth) / kFbHeight, 0.20f, 1500.0f);
-        m3d::Mat4 vpMat = m3d::Mat4::mul(proj, view);
-        m3d::Frustum frustum = m3d::Frustum::fromVP(vpMat);
-
-        FrameUBO fubo{};
-        std::memcpy(fubo.viewProj, vpMat.m, sizeof(fubo.viewProj));
-        fubo.sunDir[0] = 0.45f; fubo.sunDir[1] = 0.78f; fubo.sunDir[2] = 0.42f; fubo.sunDir[3] = 0.0f;
-        fubo.eyePos[0] = camPos.x; fubo.eyePos[1] = camPos.y; fubo.eyePos[2] = camPos.z; fubo.eyePos[3] = 0.0f;
-        dkCmdBufPushConstants(cmd, frameUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(fubo), &fubo);
-
         dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.scene.vtxMem), dkMemBlockGetSize(app.scene.vtxMem));
         dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.scene.idxMem));
+        dkCmdBufBindTexture(cmd, DkStage_Fragment, 1, app.shadowHandle);
 
         DkResHandle lastTex = UINT32_MAX;
         std::vector<uint32_t> transparentList;
@@ -1433,17 +1587,18 @@ void renderFrame(App& app, float dt) {
                 continue;
             }
             if (distCull) {
-                float cx = 0.5f * (inst.world_aabb_min[0] + inst.world_aabb_max[0]) - camPos.x;
-                float cy = 0.5f * (inst.world_aabb_min[1] + inst.world_aabb_max[1]) - camPos.y;
-                float cz = 0.5f * (inst.world_aabb_min[2] + inst.world_aabb_max[2]) - camPos.z;
-                float dist2 = cx * cx + cy * cy + cz * cz;
+                // Closest point on AABB to camera so huge cliffs don't pop early, while far geometry culls right behind 100% fog!
+                float dx = std::max({inst.world_aabb_min[0] - camPos.x, 0.0f, camPos.x - inst.world_aabb_max[0]});
+                float dy = std::max({inst.world_aabb_min[1] - camPos.y, 0.0f, camPos.y - inst.world_aabb_max[1]});
+                float dz = std::max({inst.world_aabb_min[2] - camPos.z, 0.0f, camPos.z - inst.world_aabb_max[2]});
+                float nearDist2 = dx * dx + dy * dy + dz * dz;
                 float ex = inst.world_aabb_max[0] - inst.world_aabb_min[0];
                 float ey = inst.world_aabb_max[1] - inst.world_aabb_min[1];
                 float ez = inst.world_aabb_max[2] - inst.world_aabb_min[2];
                 float sz = std::max({ex, ey, ez});
-                if ((sz < 5.0f && dist2 > 180.0f * 180.0f) ||
-                    (sz < 20.0f && dist2 > 420.0f * 420.0f) ||
-                    (dist2 > 1100.0f * 1100.0f && sz < 120.0f)) {
+                if ((sz < 4.5f && nearDist2 > 110.0f * 110.0f) ||
+                    (sz < 18.0f && nearDist2 > 210.0f * 210.0f) ||
+                    (nearDist2 > 295.0f * 295.0f)) {
                     culled++;
                     continue;
                 }
