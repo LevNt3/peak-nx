@@ -15,6 +15,7 @@ import io
 import math
 import re
 import struct
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,7 @@ KIND_TEXT = 1
 FLAG_HIDDEN = 1
 FLAG_PRESERVE_ASPECT = 2
 FLAG_WORD_WRAP = 4
+FLAG_SDF_CUTOUT = 8
 
 TAG_NONE = 0
 TAG_PRE_UNITY = 1
@@ -497,6 +499,7 @@ def pack_ui(out_path: Path) -> None:
                    float(col_d.get("b", 1.0)), float(col_d.get("a", 1.0)))
             if col[3] > 0.005 or cur_tag != TAG_NONE:
                 sid = get_or_pack_sprite(sp_obj)
+                sname = str(sp_obj.read_typetree().get("m_Name", "")) if (sp_obj is not None and sp_obj.type.name == "Sprite") else ""
                 itype = int(itt.get("m_Type", 0) or 0)
                 ppu_mul = float(itt.get("m_PixelsPerUnitMultiplier", 1.0) or 1.0)
                 flags = 0
@@ -504,6 +507,9 @@ def pack_ui(out_path: Path) -> None:
                     flags |= FLAG_HIDDEN
                 if bool(itt.get("m_PreserveAspect", False)):
                     flags |= FLAG_PRESERVE_ASPECT
+                # Scouts/UI SDF-cutout sprites (UI_Blur*, UI_Banner) get razor-sharp alpha cutoff, except soft Shadows
+                if nm != "Shadow" and (sname.startswith("UI_Blur") or sname == "UI_Banner"):
+                    flags |= FLAG_SDF_CUTOUT
                 emit_node(KIND_IMAGE, cur_tag, cur_group, sid, itype, 0, "", 0.0, col,
                           mworld, cw, ch, pv_x, pv_y, ppu_mul, flags)
 
@@ -519,6 +525,8 @@ def pack_ui(out_path: Path) -> None:
                 if lkey and lkey in ext.loc_en:
                     raw_txt = ext.loc_en[lkey]
                 clean_txt = RICH_TAG_RE.sub("", raw_txt).strip()
+                # Normalize accented characters (e.g. French 'CRÉDITS' -> 'CREDITS') to clean ASCII
+                clean_txt = unicodedata.normalize("NFKD", clean_txt).encode("ascii", "ignore").decode("ascii")
                 fsz = float(ttt.get("m_fontSize", 24.0) or 24.0)
                 align = int(ttt.get("m_HorizontalAlignment", 2) or 2)
                 flags = 0

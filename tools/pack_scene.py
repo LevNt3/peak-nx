@@ -29,14 +29,14 @@ BUNDLE_0_31 = PEAK_DATA / "StreamingAssets/maps/levels0-31.assetbundle"
 HEADER_FMT = "<4s15I9f3I"  # 112 bytes
 MESH_DESC_FMT = "<4I6f2I"  # 48 bytes
 TEX_DESC_FMT = "<8I"       # 32 bytes
-MAT_DESC_FMT = "<4fiI2f"   # 32 bytes (rgba, tex_id, flags, uv_scale_xy)
+MAT_DESC_FMT = "<4f4fiI2f" # 48 bytes (base_rgba, top_rgba, tex_id, flags, uv_scale_xy)
 INST_DESC_FMT = "<2I16f6f" # 96 bytes
 VERTEX_FMT = "<3f3f2f"     # 32 bytes
 
 assert struct.calcsize(HEADER_FMT) == 112
 assert struct.calcsize(MESH_DESC_FMT) == 48
 assert struct.calcsize(TEX_DESC_FMT) == 32
-assert struct.calcsize(MAT_DESC_FMT) == 32
+assert struct.calcsize(MAT_DESC_FMT) == 48
 assert struct.calcsize(INST_DESC_FMT) == 96
 assert struct.calcsize(VERTEX_FMT) == 32
 
@@ -49,6 +49,8 @@ MAT_FLAG_ALPHA_CLIP = 1
 MAT_FLAG_TRANSPARENT = 2
 MAT_FLAG_TRIPLANAR = 4
 MAT_FLAG_DETAIL_BLEND = 8
+MAT_FLAG_TOP_COLOR = 16
+MAT_FLAG_WATER = 32
 
 TEX_FMT_NAMES = {
     TEX_FMT_RGBA8: "RGBA8",
@@ -307,40 +309,22 @@ def _get_uv_scale(te: dict[str, Any] | None) -> tuple[float, float]:
 
 def parse_material(obj: Any,
                    obj_by_file_pid: dict[tuple[str, int], Any],
-                   external_maps: dict[str, str]) -> tuple[list[float], Any | None, int, tuple[float, float]]:
+                   external_maps: dict[str, str]) -> tuple[list[float], list[float], Any | None, int, tuple[float, float]]:
     tt = obj.read_typetree()
+    mname = str(tt.get("m_Name", ""))
+    sh_obj = resolve_pptr(tt.get("m_Shader"), obj.assets_file, obj_by_file_pid, external_maps)
+    sh_name = ""
+    if sh_obj is not None:
+        try:
+            stt = sh_obj.read_typetree()
+            sh_name = str((stt.get("m_ParsedForm") or {}).get("m_Name") or stt.get("m_Name") or "")
+        except Exception:
+            sh_name = ""
+
     props = tt.get("m_SavedProperties") or {}
     colors = {k: v for k, v in (props.get("m_Colors") or [])}
     tex_envs = {k: v for k, v in (props.get("m_TexEnvs") or [])}
     floats = {k: v for k, v in (props.get("m_Floats") or [])}
-
-    col_raw = colors.get("_BaseColor") or colors.get("_Color") or colors.get("_TintColor")
-    if isinstance(col_raw, dict):
-        base_color = [float(col_raw.get("r", 1.0)), float(col_raw.get("g", 1.0)),
-                      float(col_raw.get("b", 1.0)), float(col_raw.get("a", 1.0))]
-    else:
-        base_color = [1.0, 1.0, 1.0, 1.0]
-
-    tint_raw = colors.get("_Tint")
-    if isinstance(tint_raw, dict):
-        tr, tg, tb = float(tint_raw.get("r", 1.0)), float(tint_raw.get("g", 1.0)), float(tint_raw.get("b", 1.0))
-        if max(tr, tg, tb) > 0.01:
-            base_color[0] *= tr
-            base_color[1] *= tg
-            base_color[2] *= tb
-
-    flags = 0
-    if float(floats.get("_AlphaClip", 0.0) or 0.0) >= 0.2:
-        flags |= MAT_FLAG_ALPHA_CLIP
-
-    surface = float(floats.get("_Surface", 0.0) or 0.0)
-    dst_blend = float(floats.get("_DstBlend", 0.0) or 0.0)
-    rq = int(tt.get("m_CustomRenderQueue", -1) or -1)
-    # Only mark truly transparent materials (Peak_Standard opaque materials often store _BaseColor.a = 0.0)
-    if surface >= 0.5 or rq >= 3000 or dst_blend >= 0.5:
-        flags |= MAT_FLAG_TRANSPARENT
-    else:
-        base_color[3] = 1.0
 
     def pick_tex(keys: tuple[str, ...]) -> tuple[Any | None, tuple[float, float]]:
         for tkey in keys:
@@ -351,23 +335,72 @@ def parse_material(obj: Any,
                     return cand, _get_uv_scale(te)
         return None, (1.0, 1.0)
 
+    def get_col(key: str, default: list[float]) -> list[float]:
+        c = colors.get(key)
+        if isinstance(c, dict):
+            return [float(c.get("r", default[0])), float(c.get("g", default[1])),
+                    float(c.get("b", default[2])), float(c.get("a", default[3]))]
+        return list(default)
+
+    # Special case: GD/Water-GD ocean & water surfaces
+    if "Water" in sh_name or "_WaterColor" in colors:
+        wcol = get_col("_WaterColor", [0.15, 0.48, 0.52, 0.92])
+        wcol[3] = 0.92
+        foam_tex, _ = pick_tex(("_SeaFoam", "_Foam", "_Cloudtex"))
+        return wcol, [1.0, 1.0, 1.0, 1.0], foam_tex, (MAT_FLAG_WATER | MAT_FLAG_TRIPLANAR), (0.04, 0.04)
+
+    col_raw = colors.get("_BaseColor") or colors.get("_Color") or colors.get("_TintColor")
+    if isinstance(col_raw, dict):
+        base_color = [float(col_raw.get("r", 1.0)), float(col_raw.get("g", 1.0)),
+                      float(col_raw.get("b", 1.0)), float(col_raw.get("a", 1.0))]
+    else:
+        base_color = [1.0, 1.0, 1.0, 1.0]
+
+    top_color = get_col("_TopColor", [1.0, 1.0, 1.0, 1.0])
+    tint_raw = colors.get("_Tint")
+
+    flags = 0
+    if float(floats.get("_AlphaClip", 0.0) or 0.0) >= 0.2:
+        flags |= MAT_FLAG_ALPHA_CLIP
+
+    surface = float(floats.get("_Surface", 0.0) or 0.0)
+    dst_blend = float(floats.get("_DstBlend", 0.0) or 0.0)
+    rq = int(tt.get("m_CustomRenderQueue", -1) or -1)
+    if surface >= 0.5 or rq >= 3000 or dst_blend >= 0.5:
+        flags |= MAT_FLAG_TRANSPARENT
+    else:
+        base_color[3] = 1.0
+
     tex_obj = None
     uv_scale = (1.0, 1.0)
+    is_foliage = ("Foliage" in sh_name or "Foliage" in mname)
 
     # 1. Foliage cutout mask (_Shape on GD/FoliageGD)
     shape_tex, shape_scale = pick_tex(("_Shape",))
     if shape_tex is not None:
         tex_obj = shape_tex
         uv_scale = shape_scale
-        flags |= MAT_FLAG_ALPHA_CLIP
+        if "Opaque" not in sh_name:
+            flags |= MAT_FLAG_ALPHA_CLIP
+        # Palm fronds use green _Tint / _TopColor instead of orange _BaseColor
+        if is_foliage and isinstance(tint_raw, dict) and base_color[0] > base_color[1] * 1.5 and float(tint_raw.get("g", 0)) > float(tint_raw.get("r", 0)):
+            base_color[0] = min(1.0, float(tint_raw.get("r", 0.2)) * 1.6)
+            base_color[1] = min(1.0, float(tint_raw.get("g", 0.45)) * 1.7)
+            base_color[2] = min(1.0, float(tint_raw.get("b", 0.2)) * 1.4)
     else:
         # 2. Explicit UV albedo (_BaseTexture on W/Peak_Standard, _BaseMap/_MainTex on URP/Character)
         albedo_tex, albedo_scale = pick_tex(("_BaseTexture", "_BaseMap", "_MainTex", "_AlbedoMap", "_Albedo", "_Diffuse"))
         if albedo_tex is not None:
             tex_obj = albedo_tex
             uv_scale = albedo_scale
+            if isinstance(tint_raw, dict):
+                tr, tg, tb = float(tint_raw.get("r", 1.0)), float(tint_raw.get("g", 1.0)), float(tint_raw.get("b", 1.0))
+                if max(tr, tg, tb) > 0.05:
+                    base_color[0] *= tr
+                    base_color[1] *= tg
+                    base_color[2] *= tb
         else:
-            # 3. Peak_Standard triplanar procedural paint/detail mask (_Texture1 / _TopTex)
+            # 3. Peak_Standard / Peak_Rock triplanar detail mask (_Texture1 / _TopTex)
             det_tex, _ = pick_tex(("_Texture1", "_TopTex"))
             if det_tex is not None:
                 tex_obj = det_tex
@@ -375,8 +408,21 @@ def parse_material(obj: Any,
                 tp_scale = 1.0 / max(abs(uv1), 0.5) if math.isfinite(uv1) else 0.25
                 uv_scale = (tp_scale, tp_scale)
                 flags |= MAT_FLAG_TRIPLANAR | MAT_FLAG_DETAIL_BLEND
+            # Only apply _Tint to white base colors (avoid double-darkening dark rock colors)
+            if isinstance(tint_raw, dict) and min(base_color[0], base_color[1], base_color[2]) > 0.8:
+                tr, tg, tb = float(tint_raw.get("r", 1.0)), float(tint_raw.get("g", 1.0)), float(tint_raw.get("b", 1.0))
+                if max(tr, tg, tb) > 0.05:
+                    base_color[0] *= tr
+                    base_color[1] *= tg
+                    base_color[2] *= tb
 
-    return base_color, tex_obj, flags, uv_scale
+    # W/Peak_Rock / terrain upward-facing _TopColor (golden beach sand, alpine snow, grass tops)
+    use_top = float(floats.get("_UseTopColor", 0.0) or 0.0) >= 0.5
+    if use_top and not is_foliage and ("Rock" in sh_name or "Terrain" in sh_name or "Sand" in mname or "Rock" in mname or "Grass" in mname or "Cliff" in mname or "Snow" in mname or "Beach" in mname):
+        if max(top_color[0], top_color[1], top_color[2]) > 0.05 and top_color[3] > 0.05:
+            flags |= MAT_FLAG_TOP_COLOR
+
+    return base_color, top_color, tex_obj, flags, uv_scale
 
 
 def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, max_instances: int) -> None:
@@ -389,6 +435,7 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
             PEAK_DATA / "sharedassets0.assets",
             PEAK_DATA / "resources.assets",
             PEAK_DATA / "globalgamemanagers.assets",
+            PEAK_DATA / "Resources/unity default resources",
         ]
         envs = load_assets_env(paths)
         scene_file_name = "level1"
@@ -400,6 +447,7 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
             PEAK_DATA / "sharedassets0.assets",
             PEAK_DATA / "resources.assets",
             PEAK_DATA / "globalgamemanagers.assets",
+            PEAK_DATA / "Resources/unity default resources",
         ]
         envs = load_assets_env(paths)
         scene_file_name = "level3"
@@ -410,6 +458,7 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
             PEAK_DATA / "sharedassets1.assets",
             PEAK_DATA / "sharedassets0.assets",
             PEAK_DATA / "globalgamemanagers.assets",
+            PEAK_DATA / "Resources/unity default resources",
         ]
         envs = load_assets_env(paths)
         scene_file_name = "BuildPlayer-Level_0"
@@ -528,7 +577,7 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
 
     mesh_descs: list[tuple[int, int, int, int, tuple[float, float, float], tuple[float, float, float]]] = []
     tex_descs: list[tuple[int, int, int, int, int, int]] = []
-    mat_descs: list[tuple[list[float], int, int, tuple[float, float]]] = []
+    mat_descs: list[tuple[list[float], list[float], int, int, tuple[float, float]]] = []
     inst_descs: list[tuple[int, int, list[float], list[float], list[float]]] = []
 
     vtx_blob = bytearray()
@@ -536,7 +585,7 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
     tex_blob = bytearray()
 
     default_mat_id = 0
-    mat_descs.append(([0.75, 0.78, 0.82, 1.0], -1, 0, (1.0, 1.0)))
+    mat_descs.append(([0.75, 0.78, 0.82, 1.0], [1.0, 1.0, 1.0, 1.0], -1, 0, (1.0, 1.0)))
 
     scene_min = [float("inf"), float("inf"), float("inf")]
     scene_max = [float("-inf"), float("-inf"), float("-inf")]
@@ -596,9 +645,9 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
         if mtkey in mat_id_map:
             return mat_id_map[mtkey]
         try:
-            base_color, tex_obj, mflags, uv_scale = parse_material(mat_obj, obj_by_file_pid, external_maps)
+            base_color, top_color, tex_obj, mflags, uv_scale = parse_material(mat_obj, obj_by_file_pid, external_maps)
         except Exception:
-            base_color, tex_obj, mflags, uv_scale = ([1.0, 1.0, 1.0, 1.0], None, 0, (1.0, 1.0))
+            base_color, top_color, tex_obj, mflags, uv_scale = ([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0], None, 0, (1.0, 1.0))
         tid = -1
         if tex_obj is not None:
             tkey = (tex_obj.assets_file.name, tex_obj.path_id)
@@ -623,7 +672,7 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
             tid = tex_id_map[tkey]
         new_mat_id = len(mat_descs)
         mat_id_map[mtkey] = new_mat_id
-        mat_descs.append((base_color, tid, mflags, uv_scale))
+        mat_descs.append((base_color, top_color, tid, mflags, uv_scale))
         return new_mat_id
 
     for go_pid, mref, mf_file in mesh_filters:
@@ -710,8 +759,8 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
     pad_bytes(out, 16)
 
     mat_table_off = len(out)
-    for col, tid, flags, uv_scale in mat_descs:
-        out.extend(struct.pack(MAT_DESC_FMT, *col, tid, flags, uv_scale[0], uv_scale[1]))
+    for col, top_col, tid, flags, uv_scale in mat_descs:
+        out.extend(struct.pack(MAT_DESC_FMT, *col, *top_col, tid, flags, uv_scale[0], uv_scale[1]))
     pad_bytes(out, 16)
 
     tex_table_off = len(out)
@@ -738,7 +787,7 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
 
     header = struct.pack(
         HEADER_FMT,
-        b"PKSC", 1,
+        b"PKSC", 2,
         len(mesh_descs), len(mat_descs), len(tex_descs), len(inst_descs),
         mesh_table_off, mat_table_off, tex_table_off, inst_table_off,
         vtx_blob_off, len(vtx_blob),
@@ -773,9 +822,9 @@ def verify_pksc(path: Path) -> None:
     hdr = struct.unpack_from(HEADER_FMT, data, 0)
     magic, ver, mc, mtc, tc, ic, m_off, mt_off, t_off, i_off, v_off, v_sz, x_off, x_sz, tx_off, tx_sz = hdr[:16]
     assert magic == b"PKSC", f"bad magic: {magic!r}"
-    assert ver == 1, f"bad version: {ver}"
+    assert ver == 2, f"bad version: {ver}"
     assert m_off + mc * 48 <= len(data)
-    assert mt_off + mtc * 32 <= len(data)
+    assert mt_off + mtc * 48 <= len(data)
     assert t_off + tc * 32 <= len(data)
     assert i_off + ic * 96 <= len(data)
     assert v_off + v_sz <= len(data)
@@ -803,9 +852,9 @@ def verify_pksc(path: Path) -> None:
         assert toff + tsz <= tx_sz, f"tex {k} OOB"
 
     for k in range(mtc):
-        r, g, b, a, tid, flags, usx, usy = struct.unpack_from(MAT_DESC_FMT, data, mt_off + k * 32)
+        r, g, b, a, tr, tg, tb, ta, tid, flags, usx, usy = struct.unpack_from(MAT_DESC_FMT, data, mt_off + k * 48)
         assert -1 <= tid < tc, f"mat {k} bad tex id {tid}"
-        assert is_finite_list((r, g, b, a, usx, usy))
+        assert is_finite_list((r, g, b, a, tr, tg, tb, ta, usx, usy))
 
     for k in range(ic):
         mid, mat_id, *rest = struct.unpack_from(INST_DESC_FMT, data, i_off + k * 96)

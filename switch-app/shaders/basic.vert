@@ -13,6 +13,7 @@ layout (std140, binding = 0) uniform FrameUBO {
 layout (std140, binding = 1) uniform DrawUBO {
     mat4 uModel;
     vec4 uBaseColor;
+    vec4 uTopColor;
     vec4 uUvScale; // xy = uvScale (or triplanar scale)
     uvec4 uFlags;  // x = hasTex, y = matFlags
 };

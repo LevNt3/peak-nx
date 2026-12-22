@@ -25,6 +25,7 @@ enum NodeFlag : uint32_t {
     kFlagHidden         = 1u << 0,
     kFlagPreserveAspect = 1u << 1,
     kFlagWordWrap       = 1u << 2,
+    kFlagSdfCutout      = 1u << 3, // Scouts/UI SDF-cutout sprite (UI_Blur*, UI_Banner)
 };
 
 enum NodeTag : uint32_t {

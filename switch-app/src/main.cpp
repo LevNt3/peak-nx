@@ -41,8 +41,9 @@ constexpr const char* kAirportScenePath = "sdmc:/switch/peak-nx/airport.pkscn";
 constexpr const char* kLevel0ScenePath = "sdmc:/switch/peak-nx/level0.pkscn";
 
 // Canonical Unity coordinates from PEAK level1 (Title) and level3 (Airport)
-constexpr m3d::Vec3 kTitleCamPos{28.50f, 5.40f, -396.50f};
-constexpr float kTitleCamYaw = -0.33f;
+// Backed out slightly to frame the whole crashed BINGBONG plane, ocean left, palms & cliff right
+constexpr m3d::Vec3 kTitleCamPos{33.50f, 5.60f, -408.00f};
+constexpr float kTitleCamYaw = -0.36f;
 constexpr float kTitleCamPitch = 0.02f;
 constexpr m3d::Vec3 kAirportKioskPos{-0.42f, 1.45f, 102.43f};
 
@@ -56,6 +57,7 @@ static_assert(sizeof(FrameUBO) <= DK_UNIFORM_BUF_ALIGNMENT);
 struct alignas(16) DrawUBO {
     float model[16];
     float baseColor[4];
+    float topColor[4];
     float uvScale[4];
     uint32_t flags[4];
 };
@@ -1072,7 +1074,8 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
 void drawBlurPanel(App& app, float x, float y, float w, float h, float r, float g, float b, float a) {
     float o[2] = {x, y}, ax[2] = {w, 0}, ay[2] = {0, h};
     if (app.spriteIdxBlur >= 0) {
-        app.ui.drawSpriteSliced(app.spriteIdxBlur, o, ax, ay, 3.0f, r, g, b, a);
+        // Use Scouts/UI mode 2.0 for razor-sharp SDF pill corners (never fuzzy!)
+        app.ui.drawSpriteSliced(app.spriteIdxBlur, o, ax, ay, 3.0f, 2.0f, r, g, b, a);
     } else {
         app.ui.drawRect(x, y, w, h, r, g, b, a);
     }
@@ -1186,7 +1189,7 @@ void buildUI(App& app) {
 
     // ---------- Overlays (Real Unity Pages!) ----------
     if (app.overlay == Overlay::Settings) {
-        st.selectedGroup = (app.settingsCursor == 8) ? pkui::kGroupSettingsBack : 0;
+        st.selectedGroup = (app.settingsCursor == 8) ? static_cast<uint32_t>(pkui::kGroupSettingsBack) : 0u;
         // Real Unity SettingsPage backdrop, SETTINGS header, and red UI_Banner BACK button!
         u.renderUnityPage(pkui::kPageSettings, st);
 
@@ -1321,7 +1324,7 @@ void renderFrame(App& app, float dt) {
     DkScissor sc = {0, 0, kFbWidth, kFbHeight};
     dkCmdBufSetViewports(cmd, 0, &vp, 1);
     dkCmdBufSetScissors(cmd, 0, &sc, 1);
-    dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0.56f, 0.74f, 0.91f, 1.0f);
+    dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0.55f, 0.78f, 0.84f, 1.0f);
     dkCmdBufClearDepthStencil(cmd, true, 1.0f, 0xFF, 0);
 
     dkCmdBufBindImageDescriptorSet(cmd, app.imgDescAddr, kMaxImages);
@@ -1403,6 +1406,7 @@ void renderFrame(App& app, float dt) {
             DrawUBO dubo{};
             std::memcpy(dubo.model, inst.world_mat, sizeof(dubo.model));
             std::memcpy(dubo.baseColor, mat.base_color, sizeof(dubo.baseColor));
+            std::memcpy(dubo.topColor, mat.top_color, sizeof(dubo.topColor));
             dubo.uvScale[0] = (mat.uv_scale[0] != 0.0f) ? mat.uv_scale[0] : 1.0f;
             dubo.uvScale[1] = (mat.uv_scale[1] != 0.0f) ? mat.uv_scale[1] : 1.0f;
             bool hasTex = (mat.albedo_tex_id >= 0 && static_cast<size_t>(mat.albedo_tex_id) < app.scene.texHandles.size() &&
@@ -1421,11 +1425,28 @@ void renderFrame(App& app, float dt) {
             tris += mesh.idx_count / 3;
         };
 
+        const bool distCull = (app.scene.kind == SceneKind::Level0);
         for (uint32_t idx = 0; idx < app.scene.instances.size(); ++idx) {
             const auto& inst = app.scene.instances[idx];
             if (app.settings.frustumCull && !frustum.intersectsAABB(inst.world_aabb_min, inst.world_aabb_max)) {
                 culled++;
                 continue;
+            }
+            if (distCull) {
+                float cx = 0.5f * (inst.world_aabb_min[0] + inst.world_aabb_max[0]) - camPos.x;
+                float cy = 0.5f * (inst.world_aabb_min[1] + inst.world_aabb_max[1]) - camPos.y;
+                float cz = 0.5f * (inst.world_aabb_min[2] + inst.world_aabb_max[2]) - camPos.z;
+                float dist2 = cx * cx + cy * cy + cz * cz;
+                float ex = inst.world_aabb_max[0] - inst.world_aabb_min[0];
+                float ey = inst.world_aabb_max[1] - inst.world_aabb_min[1];
+                float ez = inst.world_aabb_max[2] - inst.world_aabb_min[2];
+                float sz = std::max({ex, ey, ez});
+                if ((sz < 5.0f && dist2 > 180.0f * 180.0f) ||
+                    (sz < 20.0f && dist2 > 420.0f * 420.0f) ||
+                    (dist2 > 1100.0f * 1100.0f && sz < 120.0f)) {
+                    culled++;
+                    continue;
+                }
             }
             if (app.scene.mats[inst.mat_id].flags & pksc::kMatFlagTransparent) {
                 transparentList.push_back(idx);

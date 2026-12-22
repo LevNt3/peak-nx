@@ -115,7 +115,7 @@ struct UiRenderer {
     }
 
     void drawSpriteSliced(int32_t spriteId, const float o[2], const float ax[2], const float ay[2],
-                          float ppuMul, float r, float g, float b, float a) {
+                          float ppuMul, float mode, float r, float g, float b, float a) {
         if (spriteId < 0 || static_cast<size_t>(spriteId) >= sprites.size()) {
             pushAffineSubRect(whiteTex, 0.0f, o, ax, ay, 0, 0, 1, 1, 0, 0, 1, 1, r, g, b, a);
             return;
@@ -134,7 +134,7 @@ struct UiRenderer {
         float bT = sp.border[3] * scale;
 
         if (bL + bR <= 0.5f && bT + bB <= 0.5f) {
-            pushAffineSubRect(tex, 0.0f, o, ax, ay, 0, 0, 1, 1, 0, 0, 1, 1, r, g, b, a);
+            pushAffineSubRect(tex, mode, o, ax, ay, 0, 0, 1, 1, 0, 0, 1, 1, r, g, b, a);
             return;
         }
         // Clamp borders proportionally if rect is smaller than border sum (exact Unity behavior)
@@ -156,7 +156,7 @@ struct UiRenderer {
             if (ys[row + 1] - ys[row] < 1e-4f) continue;
             for (int col = 0; col < 3; ++col) {
                 if (xs[col + 1] - xs[col] < 1e-4f) continue;
-                pushAffineSubRect(tex, 0.0f, o, ax, ay,
+                pushAffineSubRect(tex, mode, o, ax, ay,
                                   xs[col], ys[row], xs[col + 1], ys[row + 1],
                                   us[col], vs[row], us[col + 1], vs[row + 1],
                                   r, g, b, a);
@@ -341,19 +341,20 @@ struct UiRenderer {
                     }
                 }
 
+                float imgMode = (n.flags & pkui::kFlagSdfCutout) ? 2.0f : 0.0f;
                 if (n.img_type == 1) {
-                    drawSpriteSliced(n.sprite_id, o, ax, ay, n.ppu_mul, r, g, b, a);
+                    drawSpriteSliced(n.sprite_id, o, ax, ay, n.ppu_mul, imgMode, r, g, b, a);
                 } else if (n.img_type == 2 && n.sprite_id >= 0 && static_cast<size_t>(n.sprite_id) < sprites.size()) {
                     // Tiled sprite (e.g., DottedLine on BoardingPass)
                     float w = std::hypot(ax[0], ax[1]);
                     float h = std::hypot(ay[0], ay[1]);
                     float tileU = std::max(1.0f, w / std::max(h, 8.0f));
-                    pushAffineSubRect(spriteHandles[n.sprite_id], 0.0f, o, ax, ay,
+                    pushAffineSubRect(spriteHandles[n.sprite_id], imgMode, o, ax, ay,
                                       0, 0, 1, 1, 0, 0, tileU, 1, r, g, b, a);
                 } else {
                     DkResHandle tex = (n.sprite_id >= 0 && static_cast<size_t>(n.sprite_id) < spriteHandles.size())
                                     ? spriteHandles[n.sprite_id] : whiteTex;
-                    pushAffineSubRect(tex, 0.0f, o, ax, ay, 0, 0, 1, 1, 0, 0, 1, 1, r, g, b, a);
+                    pushAffineSubRect(tex, imgMode, o, ax, ay, 0, 0, 1, 1, 0, 0, 1, 1, r, g, b, a);
                 }
             } else if (n.kind == pkui::kKindText) {
                 const char* txt = getNodeStr(n.str_off);

@@ -4,7 +4,7 @@
 
 namespace pksc {
 
-static constexpr uint32_t kVersion = 1;
+static constexpr uint32_t kVersion = 2;
 static constexpr uint32_t kTexFmtRGBA8 = 1;
 static constexpr uint32_t kTexFmtBC1 = 2;
 static constexpr uint32_t kTexFmtBC3 = 3;
@@ -63,9 +63,12 @@ static constexpr uint32_t kMatFlagAlphaClip   = 1u << 0;
 static constexpr uint32_t kMatFlagTransparent = 1u << 1;
 static constexpr uint32_t kMatFlagTriplanar   = 1u << 2;
 static constexpr uint32_t kMatFlagDetailBlend = 1u << 3;
+static constexpr uint32_t kMatFlagTopColor    = 1u << 4;
+static constexpr uint32_t kMatFlagWater       = 1u << 5;
 
 struct MatDesc {
     float base_color[4];
+    float top_color[4];
     int32_t albedo_tex_id;
     uint32_t flags;
     float uv_scale[2];
@@ -83,7 +86,7 @@ static_assert(sizeof(Header) == 112, "PKSC Header must be 112 bytes");
 static_assert(sizeof(Vertex) == 32, "PKSC Vertex must be 32 bytes");
 static_assert(sizeof(MeshDesc) == 48, "PKSC MeshDesc must be 48 bytes");
 static_assert(sizeof(TexDesc) == 32, "PKSC TexDesc must be 32 bytes");
-static_assert(sizeof(MatDesc) == 32, "PKSC MatDesc must be 32 bytes");
+static_assert(sizeof(MatDesc) == 48, "PKSC MatDesc must be 48 bytes");
 static_assert(sizeof(InstanceDesc) == 96, "PKSC InstanceDesc must be 96 bytes");
 
 } // namespace pksc
