@@ -4,7 +4,7 @@ Reverse-engineering and porting/reimplementation feasibility workspace for the S
 
 ## Source Build (Strictly Read-Only)
 
-- **Install path**: `/mnt/sda1/SteamLibrary/steamapps/common/PEAK`
+- **Install path**: Not fixed (do not assume `/mnt/sda1/...`). Use the path provided in the contributor's prompt if given; otherwise, search the machine for the PEAK install directory (`steamapps/common/PEAK` containing `PEAK_Data/`, e.g., via Steam's `libraryfolders.vdf` or common mount/library locations under `~`, `/mnt`, `/media`). If it cannot be found, ask the contributor for the path.
 - **Steam AppID / BuildID**: `3527290` / `27441198`
 - **Version (`version.txt`)**: `3.2.0--logFile` (`a65c90816`)
 - **Unity version (`globalgamemanagers`)**: `6000.3.15f1` (Mono scripting backend)
@@ -27,14 +27,15 @@ Reverse-engineering and porting/reimplementation feasibility workspace for the S
 ## Regenerating the Baseline
 
 ```bash
+PEAK_DIR="<path-to-PEAK>"
 for asm in Assembly-CSharp Assembly-CSharp-firstpass Managers Platforms PlatformProviders \
   PortningsbolagetMemory SteamCommon SteamManagerAssembly EpicCommon Photon User Utilities \
   Zorro.AutoLOD Zorro.ControllerSupport Zorro.Core.Runtime Zorro.JiggleBones \
   Zorro.PhotonUtility Zorro.Settings.Runtime Zorro.UI.Runtime pworld Ashley.MeshSplitter; do
   /home/skibidilevy/.dotnet/tools/ilspycmd --nested-directories --disable-updatecheck -p \
-    -r /mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data/Managed \
+    -r "$PEAK_DIR/PEAK_Data/Managed" \
     -o "decompiled/$asm" \
-    "/mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data/Managed/$asm.dll"
+    "$PEAK_DIR/PEAK_Data/Managed/$asm.dll"
 done
 ```
 
@@ -50,7 +51,7 @@ cmake --build switch-app/build
 
 ## Rules
 
-- Treat `/mnt/sda1/SteamLibrary/steamapps/common/PEAK` as strictly **read-only**.
+- Treat the located PEAK install directory (`$PEAK_DIR`) as strictly **read-only**.
 - Do **not** decompile Unity, System, Mono, or third-party DLLs into this repository.
 - Keep `scratch/` and virtualenvs gitignored; never commit extracted game assets.
 - Keep analysis focused on **Nintendo Switch (Horizon OS, ARM64, ~3.2 GB usable RAM)** feasibility—do not assume Win32, x86_64, Steamworks, or Switch 2 hardware (even though the codebase references `RuntimePlatform.Switch2`).
