@@ -19,8 +19,10 @@ Reverse-engineering and porting/reimplementation feasibility workspace for the S
   - Landfall/Zorro/world (9): `Zorro.AutoLOD`, `Zorro.ControllerSupport`, `Zorro.Core.Runtime`, `Zorro.JiggleBones`, `Zorro.PhotonUtility`, `Zorro.Settings.Runtime`, `Zorro.UI.Runtime`, `pworld`, `Ashley.MeshSplitter`
 - `inventory/managed.txt` — Sorted byte-size inventory of all 223 files in `PEAK_Data/Managed/`
 - `inventory/plugins.txt` — Sorted byte-size inventory of all 8 files in `PEAK_Data/Plugins/`
-- `docs/` — Static analysis and Switch porting assessment docs (`architecture.md`, `platform-blockers.md`, `engine-subsystems.md`, `scene-and-shader-audit.md`, `porting-options.md`)
-- `scratch/` *(gitignored)* — Local Python 3.13 venv (`scratch/.venv` with `UnityPy 1.25.4`), `inspect_assets.py`, `asset_report.txt`, `inspect_deep.py`, and `deep_asset_report.txt`
+- `tools/pack_scene.py` — Read-only `UnityPy` scene packer exporting `Airport` (`level3`) and `Level_0` (`levels0-31.assetbundle`) into compact `PKSC` v1 binaries under `scratch/packed/`
+- `switch-app/` — Minimal `libnx` + `deko3d` + `uam` C++20 Switch homebrew 3D viewer (`peak-nx.nro`, build output in gitignored `switch-app/build/`)
+- `docs/` — Static analysis and Switch porting assessment docs (`architecture.md`, `platform-blockers.md`, `engine-subsystems.md`, `scene-and-shader-audit.md`, `porting-options.md`, `vertical-slice-setup.md`)
+- `scratch/` *(gitignored)* — Local Python 3.13 venv (`scratch/.venv` with `UnityPy 1.25.4`), analysis scripts/reports, and packed `.pkscn` test binaries
 
 ## Regenerating the Baseline
 
@@ -37,6 +39,14 @@ done
 ```
 
 All 21 assemblies decompiled cleanly (exit code 0, `ilspycmd 11.3.0.10298`).
+
+## Building the Switch Vertical Slice
+
+```bash
+export DEVKITPRO=/opt/devkitpro
+cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake -B switch-app/build -S switch-app
+cmake --build switch-app/build
+```
 
 ## Rules
 

@@ -5,3 +5,4 @@ obj/
 .DS_Store
 scratch/
 .venv/
+switch-app/build/
