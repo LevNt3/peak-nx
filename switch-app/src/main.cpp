@@ -32,7 +32,7 @@ constexpr uint32_t kMaxImages = 2048;
 constexpr uint32_t kMaxSamplers = 2; // 0 = linear repeat, 1 = linear clamp-to-edge (SDF font + UI sprites + shadow map)
 constexpr uint32_t kSlotShadowMap = 63;
 constexpr uint32_t kSceneTexSlotBase = 64;
-constexpr uint32_t kShadowMapSize = 1024;
+constexpr uint32_t kShadowMapSize = 2048;
 constexpr uint64_t kMaxImageVramBytes = 1536ULL * 1024ULL * 1024ULL;
 
 constexpr const char* kBaseDir = "sdmc:/switch/peak-nx";
@@ -1419,17 +1419,25 @@ void renderFrame(App& app, float dt) {
     m3d::Mat4 vpMat = m3d::Mat4::mul(proj, view);
     m3d::Frustum frustum = m3d::Frustum::fromVP(vpMat);
 
-    // Texel-snapped directional sun shadow box (110m x 110m around player)
+    // True light-space texel-snapped directional sun shadow box (2048x2048 -> zero shadow crawl/shimmer when moving!)
     m3d::Vec3 sunDir = m3d::normalize({0.48f, 0.76f, 0.44f});
+    m3d::Vec3 lightFwd = sunDir * -1.0f;
+    m3d::Vec3 lightRight = m3d::normalize(m3d::cross({0.0f, 1.0f, 0.0f}, lightFwd));
+    m3d::Vec3 lightUp = m3d::cross(lightFwd, lightRight);
+
     m3d::Vec3 flatFwd = m3d::normalize({sy, 0.0f, cy});
-    m3d::Vec3 shTarget = camPos + flatFwd * 24.0f;
-    constexpr float kShadowRadius = 56.0f;
-    constexpr float kShadowSnap = (2.0f * kShadowRadius) / kShadowMapSize;
-    shTarget.x = std::floor(shTarget.x / kShadowSnap) * kShadowSnap;
-    shTarget.y = std::floor(shTarget.y / kShadowSnap) * kShadowSnap;
-    shTarget.z = std::floor(shTarget.z / kShadowSnap) * kShadowSnap;
-    m3d::Mat4 lightView = m3d::Mat4::lookAtLH(shTarget + sunDir * 110.0f, shTarget, {0.0f, 1.0f, 0.0f});
-    m3d::Mat4 lightProj = m3d::Mat4::orthoLH_ZO(-kShadowRadius, kShadowRadius, -kShadowRadius, kShadowRadius, 5.0f, 260.0f);
+    m3d::Vec3 shCenter = camPos + flatFwd * 16.0f;
+    constexpr float kShadowRadius = 48.0f;
+    constexpr float kShadowTexel = (2.0f * kShadowRadius) / static_cast<float>(kShadowMapSize);
+
+    // Snap center strictly along lightRight and lightUp axes so static shadows never shift a sub-texel!
+    float lsX = std::floor(m3d::dot(shCenter, lightRight) / kShadowTexel) * kShadowTexel;
+    float lsY = std::floor(m3d::dot(shCenter, lightUp) / kShadowTexel) * kShadowTexel;
+    float lsZ = std::floor(m3d::dot(shCenter, lightFwd));
+    m3d::Vec3 snappedTarget = lightRight * lsX + lightUp * lsY + lightFwd * lsZ;
+
+    m3d::Mat4 lightView = m3d::Mat4::lookAtLH(snappedTarget + sunDir * 220.0f, snappedTarget, {0.0f, 1.0f, 0.0f});
+    m3d::Mat4 lightProj = m3d::Mat4::orthoLH_ZO(-kShadowRadius, kShadowRadius, -kShadowRadius, kShadowRadius, 1.0f, 480.0f);
     m3d::Mat4 lightVP = m3d::Mat4::mul(lightProj, lightView);
 
     FrameUBO fubo{};
@@ -1463,7 +1471,7 @@ void renderFrame(App& app, float dt) {
         sRast.cullMode = DkFace_None;
         sRast.depthBiasEnableMask = DkPolygonFlag_Fill;
         dkCmdBufBindRasterizerState(cmd, &sRast);
-        dkCmdBufSetDepthBias(cmd, 2.0f, 0.0f, 2.5f);
+        dkCmdBufSetDepthBias(cmd, 1.5f, 0.0f, 2.0f);
         DkMultisampleState sMs; dkMultisampleStateDefaults(&sMs);
         dkCmdBufBindMultisampleState(cmd, &sMs);
         DkDepthStencilState sDs; dkDepthStencilStateDefaults(&sDs);
@@ -1474,26 +1482,59 @@ void renderFrame(App& app, float dt) {
         sCws.masks = 0;
         dkCmdBufBindColorWriteState(cmd, &sCws);
 
-        DkVtxAttribState sAttrib = {0, 0, offsetof(pksc::Vertex, pos), DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0};
+        DkVtxAttribState sAttribs[3] = {
+            {0, 0, offsetof(pksc::Vertex, pos),    DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0},
+            {0, 0, offsetof(pksc::Vertex, normal), DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0},
+            {0, 0, offsetof(pksc::Vertex, uv),     DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
+        };
         DkVtxBufferState sVbuf = {sizeof(pksc::Vertex), 0};
-        dkCmdBufBindVtxAttribState(cmd, &sAttrib, 1);
+        dkCmdBufBindVtxAttribState(cmd, sAttribs, 3);
         dkCmdBufBindVtxBufferState(cmd, &sVbuf, 1);
         dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.scene.vtxMem), dkMemBlockGetSize(app.scene.vtxMem));
         dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.scene.idxMem));
 
-        const float shBox = kShadowRadius + 16.0f;
+        DkResHandle lastShTex = app.ui.whiteTex;
+        dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, lastShTex);
         for (const auto& inst : app.scene.instances) {
-            uint32_t mflags = app.scene.mats[inst.mat_id].flags;
-            if (mflags & (pksc::kMatFlagTransparent | pksc::kMatFlagWater)) continue;
-            if (inst.world_aabb_max[0] < shTarget.x - shBox || inst.world_aabb_min[0] > shTarget.x + shBox ||
-                inst.world_aabb_max[1] < shTarget.y - 90.0f || inst.world_aabb_min[1] > shTarget.y + 110.0f ||
-                inst.world_aabb_max[2] < shTarget.z - shBox || inst.world_aabb_min[2] > shTarget.z + shBox) {
+            const auto& mat = app.scene.mats[inst.mat_id];
+            if (mat.flags & (pksc::kMatFlagTransparent | pksc::kMatFlagWater)) continue;
+            // Exact light-space XY frustum test so tall cliffs/trees overhead along sunDir never pop out of shadows!
+            m3d::Vec3 c = {
+                0.5f * (inst.world_aabb_min[0] + inst.world_aabb_max[0]),
+                0.5f * (inst.world_aabb_min[1] + inst.world_aabb_max[1]),
+                0.5f * (inst.world_aabb_min[2] + inst.world_aabb_max[2]),
+            };
+            float hx = 0.5f * (inst.world_aabb_max[0] - inst.world_aabb_min[0]);
+            float hy = 0.5f * (inst.world_aabb_max[1] - inst.world_aabb_min[1]);
+            float hz = 0.5f * (inst.world_aabb_max[2] - inst.world_aabb_min[2]);
+            m3d::Vec3 rel = c - snappedTarget;
+            float rx = hx * std::fabs(lightRight.x) + hy * std::fabs(lightRight.y) + hz * std::fabs(lightRight.z);
+            float ry = hx * std::fabs(lightUp.x)    + hy * std::fabs(lightUp.y)    + hz * std::fabs(lightUp.z);
+            float rz = hx * std::fabs(lightFwd.x)   + hy * std::fabs(lightFwd.y)   + hz * std::fabs(lightFwd.z);
+            float dZ = m3d::dot(rel, lightFwd);
+            if (std::fabs(m3d::dot(rel, lightRight)) > kShadowRadius + rx ||
+                std::fabs(m3d::dot(rel, lightUp))    > kShadowRadius + ry ||
+                dZ + rz < -220.0f || dZ - rz > 260.0f) {
                 continue;
             }
             const auto& mesh = app.scene.meshes[inst.mesh_id];
             DrawUBO dubo{};
             std::memcpy(dubo.model, inst.world_mat, sizeof(dubo.model));
-            dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, 64, &dubo);
+            std::memcpy(dubo.baseColor, mat.base_color, sizeof(dubo.baseColor));
+            dubo.uvScale[0] = (mat.uv_scale[0] != 0.0f) ? mat.uv_scale[0] : 1.0f;
+            dubo.uvScale[1] = (mat.uv_scale[1] != 0.0f) ? mat.uv_scale[1] : 1.0f;
+            bool hasTex = (mat.albedo_tex_id >= 0 && static_cast<size_t>(mat.albedo_tex_id) < app.scene.texHandles.size() &&
+                           app.scene.texHandles[mat.albedo_tex_id] != app.ui.whiteTex);
+            dubo.flags[0] = hasTex ? 1u : 0u;
+            dubo.flags[1] = mat.flags;
+            dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(dubo), &dubo);
+            if (mat.flags & pksc::kMatFlagAlphaClip) {
+                DkResHandle handle = hasTex ? app.scene.texHandles[mat.albedo_tex_id] : app.ui.whiteTex;
+                if (handle != lastShTex) {
+                    dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, handle);
+                    lastShTex = handle;
+                }
+            }
             dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, mesh.idx_count, 1, mesh.idx_offset, static_cast<int32_t>(mesh.vtx_offset), 0);
         }
 

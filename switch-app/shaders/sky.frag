@@ -49,31 +49,31 @@ void main()
     float t = uSunDir.w;
 
     // PEAK 3-stop tropical coastal sky gradient (matches basic.frag evalSkySrgb seamlessly!)
-    vec3 horizonCol = vec3(0.68, 0.85, 0.89);
-    vec3 midSkyCol  = vec3(0.42, 0.74, 0.87);
-    vec3 zenithCol  = vec3(0.22, 0.52, 0.75);
+    vec3 horizonCol = vec3(0.70, 0.86, 0.90);
+    vec3 midSkyCol  = vec3(0.42, 0.74, 0.88);
+    vec3 zenithCol  = vec3(0.21, 0.51, 0.76);
 
     float h = clamp(dir.y, 0.0, 1.0);
     vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.34, h));
     sky = mix(sky, zenithCol, smoothstep(0.30, 0.88, h));
 
-    // Stylized painterly cumulus cloud bands above the horizon
-    if (dir.y > 0.02) {
-        vec2 cuv = dir.xz / (dir.y + 0.22) * 1.15 + vec2(t * 0.008, t * 0.004);
+    // Soft painterly cumulus cloud bands above the horizon
+    if (dir.y > 0.04) {
+        vec2 cuv = dir.xz / (dir.y + 0.28) * 0.95 + vec2(t * 0.006, t * 0.003);
         float c = fbm(cuv);
-        float cloudMask = smoothstep(0.52, 0.70, c) * smoothstep(0.04, 0.20, dir.y) * smoothstep(0.95, 0.45, dir.y);
-        vec3 cloudLight = vec3(0.95, 0.96, 0.92);
-        vec3 cloudShade = vec3(0.75, 0.85, 0.88);
-        float cLit = smoothstep(0.45, 0.78, fbm(cuv + sun.xz * 0.22));
+        float cloudMask = smoothstep(0.54, 0.78, c) * smoothstep(0.06, 0.24, dir.y) * smoothstep(0.95, 0.45, dir.y);
+        vec3 cloudLight = vec3(0.96, 0.97, 0.94);
+        vec3 cloudShade = vec3(0.76, 0.86, 0.90);
+        float cLit = smoothstep(0.42, 0.78, fbm(cuv + sun.xz * 0.18));
         vec3 cloudCol = mix(cloudShade, cloudLight, cLit);
-        sky = mix(sky, cloudCol, cloudMask * 0.55);
+        sky = mix(sky, cloudCol, cloudMask * 0.45);
     }
 
     // Glowing golden sun disc + soft atmospheric halo
     float sunDot = max(dot(dir, sun), 0.0);
-    float halo = pow(sunDot, 10.0) * 0.22 + pow(sunDot, 80.0) * 0.35;
-    float disc = smoothstep(0.9985, 0.9994, sunDot);
-    sky += vec3(1.0, 0.92, 0.72) * halo;
+    float halo = pow(sunDot, 12.0) * 0.16 + pow(sunDot, 96.0) * 0.28;
+    float disc = smoothstep(0.9986, 0.9994, sunDot);
+    sky += vec3(1.0, 0.91, 0.70) * halo;
     sky = mix(sky, vec3(1.0, 0.98, 0.90), disc);
 
     // Horizon mist band so distant terrain fog blends 100% invisibly into the sky

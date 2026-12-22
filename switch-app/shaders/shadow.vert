@@ -1,6 +1,8 @@
 #version 460
 
 layout (location = 0) in vec3 inPos;
+layout (location = 1) in vec3 inNormal;
+layout (location = 2) in vec2 inUV;
 
 layout (std140, binding = 0) uniform FrameUBO {
     mat4 uViewProj;
@@ -20,7 +22,12 @@ layout (std140, binding = 1) uniform DrawUBO {
     uvec4 uFlags;
 };
 
+layout (location = 0) out vec2 outUV;
+
 void main()
 {
     gl_Position = uLightViewProj * uModel * vec4(inPos, 1.0);
+    // ShaderGraph GD/FoliageGD ignores _Shape_ST (12x12 inspector leftover) on alpha-cutout foliage
+    vec2 uvScale = ((uFlags.y & 1u) != 0u && uUvScale.x > 6.0) ? vec2(1.0) : uUvScale.xy;
+    outUV = inUV * uvScale;
 }

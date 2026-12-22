@@ -375,11 +375,11 @@ def parse_material(obj: Any,
     uv_scale = (1.0, 1.0)
     is_foliage = ("Foliage" in sh_name or "Foliage" in mname)
 
-    # 1. Foliage cutout mask (_Shape on GD/FoliageGD)
-    shape_tex, shape_scale = pick_tex(("_Shape",))
+    # 1. Foliage cutout mask (_Shape on GD/FoliageGD; ShaderGraph ignores _Shape_ST 12x12 tiling)
+    shape_tex, _ = pick_tex(("_Shape",))
     if shape_tex is not None:
         tex_obj = shape_tex
-        uv_scale = shape_scale
+        uv_scale = (1.0, 1.0)
         if "Opaque" not in sh_name:
             flags |= MAT_FLAG_ALPHA_CLIP
         # Palm fronds use green _Tint / _TopColor instead of orange _BaseColor

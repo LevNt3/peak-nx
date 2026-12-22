@@ -36,6 +36,8 @@ void main()
     float det = determinant(m3);
     mat3 nMat = (abs(det) > 1e-6) ? transpose(inverse(m3)) : m3;
     outWorldNormal = normalize(nMat * inNormal);
-    outUV = inUV * uUvScale.xy;
+    // ShaderGraph GD/FoliageGD samples _Shape with raw UV0 (ignores leftover 12x12 _Shape_ST)
+    vec2 uvScale = ((uFlags.y & 1u) != 0u && uUvScale.x > 6.0) ? vec2(1.0) : uUvScale.xy;
+    outUV = inUV * uvScale;
     outLightPos = uLightViewProj * worldPos;
 }
