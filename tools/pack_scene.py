@@ -382,7 +382,17 @@ def parse_material(obj: Any,
 def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, max_instances: int) -> None:
     print(f"Packing scene '{scene}' -> {out_path} (target_lod={target_lod}, max_tex_dim={max_tex_dim})")
     envs: list[tuple[str, Any]] = []
-    if scene == "airport":
+    if scene == "title":
+        paths = [
+            PEAK_DATA / "level1",
+            PEAK_DATA / "sharedassets1.assets",
+            PEAK_DATA / "sharedassets0.assets",
+            PEAK_DATA / "resources.assets",
+            PEAK_DATA / "globalgamemanagers.assets",
+        ]
+        envs = load_assets_env(paths)
+        scene_file_name = "level1"
+    elif scene == "airport":
         paths = [
             PEAK_DATA / "level3",
             PEAK_DATA / "sharedassets3.assets",
@@ -530,7 +540,48 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
 
     scene_min = [float("inf"), float("inf"), float("inf")]
     scene_max = [float("-inf"), float("-inf"), float("-inf")]
+    # Determine canonical spawn position from scene transforms before mesh filtering
     spawn_pos: list[float] | None = None
+    if scene == "title":
+        # Title MainCamera exact position
+        for tp, (gp, _, fp) in tr_local.items():
+            nm, act = go_info.get(gp, ("", True))
+            if act and nm == "MainCamera" and fp == 0:
+                wm, _ = get_world_and_active(tp)
+                spawn_pos = [wm[12], wm[13], wm[14]]
+                break
+        if spawn_pos is None:
+            spawn_pos = [31.70, 4.63, -405.84]
+    elif scene == "airport":
+        # Root SpawnPoint inside Airport terminal
+        for tp, (gp, _, fp) in tr_local.items():
+            nm, act = go_info.get(gp, ("", True))
+            if act and nm == "SpawnPoint" and fp == 0:
+                wm, _ = get_world_and_active(tp)
+                spawn_pos = [wm[12], wm[13], wm[14]]
+                break
+    elif scene == "level0":
+        # Pick shore-level player SpawnPoint (avoid palm-tree/luggage sub-spawns and summit spawns)
+        candidates: list[tuple[float, list[float]]] = []
+        for tp, (gp, _, fp) in tr_local.items():
+            nm, act = go_info.get(gp, ("", True))
+            if not act:
+                continue
+            nl = nm.lower()
+            if nl == "spawnpoint" or "playerspawn" in nl or "beachentry" in nl or "crashed" in nl or "plane" in nl:
+                wm, wact = get_world_and_active(tp)
+                if not wact or not is_finite_list(wm):
+                    continue
+                parent_nm = go_info.get(tr_local[fp][0], ("", True))[0].lower() if fp in tr_local else ""
+                if any(bad in parent_nm for bad in ("palm", "tree", "planter", "luggage", "fruit", "berry")):
+                    continue
+                y = wm[13]
+                if -5.0 <= y <= 80.0:
+                    prio = 0.0 if nl == "spawnpoint" else 20.0
+                    candidates.append((prio + abs(y - 5.0), [wm[12], y + 2.0, wm[14]]))
+        if candidates:
+            candidates.sort(key=lambda x: x[0])
+            spawn_pos = candidates[0][1]
 
     mesh_fail = 0
     tex_fail = 0
@@ -598,10 +649,6 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
             continue
         if not is_finite_list(wmat):
             continue
-
-        # Capture a nice spawn point near SpawnPoint/Start if present
-        if spawn_pos is None and ("spawn" in go_name.lower() or "start" in go_name.lower()):
-            spawn_pos = [wmat[12], wmat[13] + 2.0, wmat[14]]
 
         mobj = resolve_pptr(mref, mf_file, obj_by_file_pid, external_maps)
         if mobj is None or mobj.type.name != "Mesh":
@@ -771,7 +818,7 @@ def verify_pksc(path: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Pack PEAK Unity scene to PKSC v1 binary")
-    ap.add_argument("--scene", choices=("airport", "level0"), required=True)
+    ap.add_argument("--scene", choices=("title", "airport", "level0"), required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--lod", type=int, default=1, help="Target LOD level for *_LOD_N meshes (default 1 for Switch budget)")
     ap.add_argument("--max-tex-dim", type=int, default=512, help="Max dim for uncompressed RGBA32/RGB24 textures")
