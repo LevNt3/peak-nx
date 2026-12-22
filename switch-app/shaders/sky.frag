@@ -42,43 +42,51 @@ float fbm(vec2 p)
     return s;
 }
 
+vec3 srgbToLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+vec3 linearToSrgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)); }
+
+vec3 acesFilm(vec3 x)
+{
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
 void main()
 {
     vec3 dir = normalize(uCamFwd.xyz + uCamRight.xyz * (inNdc.x * uCamRight.w) + uCamUp.xyz * (inNdc.y * uCamUp.w));
     vec3 sun = normalize(uSunDir.xyz);
     float t = uSunDir.w;
 
-    // PEAK 3-stop tropical coastal sky gradient (matches basic.frag evalSkySrgb seamlessly!)
-    vec3 horizonCol = vec3(0.70, 0.86, 0.90);
-    vec3 midSkyCol  = vec3(0.42, 0.74, 0.88);
-    vec3 zenithCol  = vec3(0.21, 0.51, 0.76);
+    // PEAK BaseProfile (9 AM Shore) 3-stop mint-aqua sky gradient (matches basic.frag evalSkyLinear 1:1!)
+    vec3 horizonLin = srgbToLinear(vec3(0.86, 0.95, 0.91)) * 1.48;
+    vec3 midLin     = srgbToLinear(vec3(0.64, 0.89, 0.87)) * 1.42;
+    vec3 zenithLin  = srgbToLinear(vec3(0.40, 0.78, 0.80)) * 1.38;
 
     float h = clamp(dir.y, 0.0, 1.0);
-    vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.34, h));
-    sky = mix(sky, zenithCol, smoothstep(0.30, 0.88, h));
+    vec3 sky = mix(horizonLin, midLin, smoothstep(0.0, 0.30, h));
+    sky = mix(sky, zenithLin, smoothstep(0.26, 0.86, h));
 
-    // Soft painterly cumulus cloud bands above the horizon
-    if (dir.y > 0.04) {
-        vec2 cuv = dir.xz / (dir.y + 0.28) * 0.95 + vec2(t * 0.006, t * 0.003);
+    // Soft stylized painterly pastel cloud wisps near the horizon (matches PEAK's subtle flat clouds)
+    if (dir.y > 0.02) {
+        vec2 cuv = dir.xz / (dir.y + 0.32) * 0.75 + vec2(t * 0.004, t * 0.002);
         float c = fbm(cuv);
-        float cloudMask = smoothstep(0.54, 0.78, c) * smoothstep(0.06, 0.24, dir.y) * smoothstep(0.95, 0.45, dir.y);
-        vec3 cloudLight = vec3(0.96, 0.97, 0.94);
-        vec3 cloudShade = vec3(0.76, 0.86, 0.90);
-        float cLit = smoothstep(0.42, 0.78, fbm(cuv + sun.xz * 0.18));
-        vec3 cloudCol = mix(cloudShade, cloudLight, cLit);
-        sky = mix(sky, cloudCol, cloudMask * 0.45);
+        float cloudMask = smoothstep(0.55, 0.72, c) * smoothstep(0.03, 0.18, dir.y) * smoothstep(0.75, 0.25, dir.y);
+        vec3 cloudCol = srgbToLinear(vec3(0.96, 0.99, 0.97)) * 1.65;
+        sky = mix(sky, cloudCol, cloudMask * 0.34);
     }
 
-    // Glowing golden sun disc + soft atmospheric halo
+    // Warm golden sun scatter + glowing sun disc
     float sunDot = max(dot(dir, sun), 0.0);
-    float halo = pow(sunDot, 12.0) * 0.16 + pow(sunDot, 96.0) * 0.28;
+    sky += vec3(1.0, 0.95, 0.80) * (pow(sunDot, 7.0) * 0.24 + pow(sunDot, 64.0) * 0.40);
     float disc = smoothstep(0.9986, 0.9994, sunDot);
-    sky += vec3(1.0, 0.91, 0.70) * halo;
-    sky = mix(sky, vec3(1.0, 0.98, 0.90), disc);
+    sky = mix(sky, vec3(1.8, 1.75, 1.5), disc);
 
     // Horizon mist band so distant terrain fog blends 100% invisibly into the sky
-    float horFade = smoothstep(0.14, -0.02, dir.y);
-    sky = mix(sky, horizonCol, horFade * 0.78);
+    float horFade = smoothstep(0.16, -0.02, dir.y);
+    sky = mix(sky, horizonLin, horFade * 0.82);
 
-    outColor = vec4(clamp(sky, 0.0, 1.0), 1.0);
+    // Matching subtle screen-corner vignette + ACES Filmic tone mapping -> sRGB
+    vec2 screenUV = gl_FragCoord.xy / vec2(1280.0, 720.0);
+    vec2 vigP = (screenUV - 0.5) * vec2(1.45, 1.05);
+    float vig = 1.0 - smoothstep(0.45, 1.08, dot(vigP, vigP)) * 0.22;
+    outColor = vec4(linearToSrgb(acesFilm(sky * 0.68 * vig)), 1.0);
 }

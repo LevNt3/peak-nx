@@ -382,11 +382,17 @@ def parse_material(obj: Any,
         uv_scale = (1.0, 1.0)
         if "Opaque" not in sh_name:
             flags |= MAT_FLAG_ALPHA_CLIP
-        # Palm fronds use green _Tint / _TopColor instead of orange _BaseColor
-        if is_foliage and isinstance(tint_raw, dict) and base_color[0] > base_color[1] * 1.5 and float(tint_raw.get("g", 0)) > float(tint_raw.get("r", 0)):
-            base_color[0] = min(1.0, float(tint_raw.get("r", 0.2)) * 1.6)
-            base_color[1] = min(1.0, float(tint_raw.get("g", 0.45)) * 1.7)
-            base_color[2] = min(1.0, float(tint_raw.get("b", 0.2)) * 1.4)
+        # GD/FoliageGD: palm fronds use linear _Tint; shore beach grass uses linear _Color1
+        if is_foliage:
+            c1 = colors.get("_Color1")
+            if isinstance(tint_raw, dict) and base_color[0] > base_color[1] * 1.5 and float(tint_raw.get("g", 0)) > float(tint_raw.get("r", 0)):
+                base_color[0] = float(tint_raw.get("r", 0.11))
+                base_color[1] = float(tint_raw.get("g", 0.26))
+                base_color[2] = float(tint_raw.get("b", 0.12))
+            elif isinstance(c1, dict) and max(base_color[0], base_color[1], base_color[2]) < 0.22 and float(c1.get("r", 0)) > 0.45:
+                base_color[0] = float(c1.get("r", 0.62))
+                base_color[1] = float(c1.get("g", 0.42))
+                base_color[2] = float(c1.get("b", 0.19))
     else:
         # 2. Explicit UV albedo (_BaseTexture on W/Peak_Standard, _BaseMap/_MainTex on URP/Character)
         albedo_tex, albedo_scale = pick_tex(("_BaseTexture", "_BaseMap", "_MainTex", "_AlbedoMap", "_Albedo", "_Diffuse"))
@@ -408,8 +414,16 @@ def parse_material(obj: Any,
                 tp_scale = 1.0 / max(abs(uv1), 0.5) if math.isfinite(uv1) else 0.25
                 uv_scale = (tp_scale, tp_scale)
                 flags |= MAT_FLAG_TRIPLANAR | MAT_FLAG_DETAIL_BLEND
+            # GD/FoliageGD beach bark blends _Color1 + _Tint instead of raw salmon _BaseColor
+            if is_foliage and isinstance(tint_raw, dict) and base_color[0] > 0.9 and base_color[1] < 0.65:
+                c1 = colors.get("_Color1")
+                if isinstance(c1, dict) and float(c1.get("r", 0)) > 0.6:
+                    base_color[0] = float(c1.get("r", 0.84)) * 0.80
+                    base_color[1] = float(c1.get("g", 0.75)) * 0.66
+                    base_color[2] = float(c1.get("b", 0.67)) * 0.50
+                    flags &= ~MAT_FLAG_ALPHA_CLIP
             # Only apply _Tint to white base colors (avoid double-darkening dark rock colors)
-            if isinstance(tint_raw, dict) and min(base_color[0], base_color[1], base_color[2]) > 0.8:
+            elif isinstance(tint_raw, dict) and min(base_color[0], base_color[1], base_color[2]) > 0.8:
                 tr, tg, tb = float(tint_raw.get("r", 1.0)), float(tint_raw.get("g", 1.0)), float(tint_raw.get("b", 1.0))
                 if max(tr, tg, tb) > 0.05:
                     base_color[0] *= tr

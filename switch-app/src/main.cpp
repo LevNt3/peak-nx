@@ -32,7 +32,7 @@ constexpr uint32_t kMaxImages = 2048;
 constexpr uint32_t kMaxSamplers = 2; // 0 = linear repeat, 1 = linear clamp-to-edge (SDF font + UI sprites + shadow map)
 constexpr uint32_t kSlotShadowMap = 63;
 constexpr uint32_t kSceneTexSlotBase = 64;
-constexpr uint32_t kShadowMapSize = 2048;
+constexpr uint32_t kShadowMapSize = 1024;
 constexpr uint64_t kMaxImageVramBytes = 1536ULL * 1024ULL * 1024ULL;
 
 constexpr const char* kBaseDir = "sdmc:/switch/peak-nx";
@@ -638,6 +638,27 @@ bool loadPkscScene(App& app, const char* path, const char* label, SceneKind kind
     app.scene.mats.resize(hdr.mat_count);
     std::fseek(f, hdr.mat_table_off, SEEK_SET);
     std::fread(app.scene.mats.data(), sizeof(pksc::MatDesc), hdr.mat_count, f);
+
+    // Fix PEAK GD/FoliageGD materials that blend _Color1/_Tint instead of raw _BaseColor in Unity ShaderGraph
+    if (kind == SceneKind::Level0 || kind == SceneKind::Title) {
+        for (auto& m : app.scene.mats) {
+            // M_Foliage_Beach Bark: ShaderGraph blends _Color1 (0.84,0.75,0.67) + _Tint -> warm sandy-tan bark (not salmon pink)
+            if (m.base_color[0] > 0.95f && std::fabs(m.base_color[1] - 0.55f) < 0.04f && std::fabs(m.base_color[2] - 0.51f) < 0.04f) {
+                m.base_color[0] = 0.68f; m.base_color[1] = 0.50f; m.base_color[2] = 0.33f;
+                m.flags &= ~pksc::kMatFlagAlphaClip;
+            }
+            // M_Foliage Generic 3 (shore beach grass): ShaderGraph uses _Color1 (0.65,0.42,0.17) warm golden wheat grass
+            else if ((m.flags & pksc::kMatFlagAlphaClip) &&
+                     std::fabs(m.base_color[0] - 0.18f) < 0.03f && std::fabs(m.base_color[1] - 0.11f) < 0.03f && std::fabs(m.base_color[2] - 0.07f) < 0.03f) {
+                m.base_color[0] = 0.62f; m.base_color[1] = 0.42f; m.base_color[2] = 0.19f;
+            }
+            // M_Foliage_Palmtree 5: restore true linear _Tint (0.10, 0.27, 0.14) rich olive-green fronds
+            else if ((m.flags & pksc::kMatFlagAlphaClip) &&
+                     std::fabs(m.base_color[0] - 0.17f) < 0.04f && std::fabs(m.base_color[1] - 0.47f) < 0.05f && std::fabs(m.base_color[2] - 0.22f) < 0.04f) {
+                m.base_color[0] = 0.11f; m.base_color[1] = 0.26f; m.base_color[2] = 0.12f;
+            }
+        }
+    }
 
     std::vector<pksc::TexDesc> texDescs(hdr.tex_count);
     if (hdr.tex_count > 0) {
@@ -1402,11 +1423,11 @@ void renderFrame(App& app, float dt) {
     m3d::Vec3 camRight = m3d::normalize(m3d::cross({0.0f, 1.0f, 0.0f}, forward));
     m3d::Vec3 camUp = m3d::cross(forward, camRight);
 
-    // Scene-specific render distance & sky-matched fog scaled dynamically from Settings Render Distance
+    // Scene-specific render distance & sky-matched aerial perspective scaled from Settings Render Distance
     const float rd = std::clamp(app.settings.renderDistance, 150.0f, 700.0f);
-    float fogStart = rd * 0.24f, fogEnd = rd * 0.90f, zFar = rd + 80.0f;
+    float fogStart = rd * 0.11f, fogEnd = rd * 0.90f, zFar = rd + 80.0f;
     if (app.scene.kind == SceneKind::Title) {
-        fogStart = 110.0f; fogEnd = 560.0f; zFar = 740.0f;
+        fogStart = 65.0f; fogEnd = 520.0f; zFar = 740.0f;
     } else if (app.scene.kind == SceneKind::Airport) {
         fogStart = 180.0f; fogEnd = 680.0f; zFar = 820.0f;
     }
@@ -1419,15 +1440,15 @@ void renderFrame(App& app, float dt) {
     m3d::Mat4 vpMat = m3d::Mat4::mul(proj, view);
     m3d::Frustum frustum = m3d::Frustum::fromVP(vpMat);
 
-    // True light-space texel-snapped directional sun shadow box (2048x2048 -> zero shadow crawl/shimmer when moving!)
+    // True light-space texel-snapped directional sun shadow box (1024x1024 @ 38m radius = 7.4cm texels, fast & rock-solid!)
     m3d::Vec3 sunDir = m3d::normalize({0.48f, 0.76f, 0.44f});
     m3d::Vec3 lightFwd = sunDir * -1.0f;
     m3d::Vec3 lightRight = m3d::normalize(m3d::cross({0.0f, 1.0f, 0.0f}, lightFwd));
     m3d::Vec3 lightUp = m3d::cross(lightFwd, lightRight);
 
     m3d::Vec3 flatFwd = m3d::normalize({sy, 0.0f, cy});
-    m3d::Vec3 shCenter = camPos + flatFwd * 16.0f;
-    constexpr float kShadowRadius = 48.0f;
+    m3d::Vec3 shCenter = camPos + flatFwd * 14.0f;
+    constexpr float kShadowRadius = 38.0f;
     constexpr float kShadowTexel = (2.0f * kShadowRadius) / static_cast<float>(kShadowMapSize);
 
     // Snap center strictly along lightRight and lightUp axes so static shadows never shift a sub-texel!
@@ -1507,6 +1528,8 @@ void renderFrame(App& app, float dt) {
             float hx = 0.5f * (inst.world_aabb_max[0] - inst.world_aabb_min[0]);
             float hy = 0.5f * (inst.world_aabb_max[1] - inst.world_aabb_min[1]);
             float hz = 0.5f * (inst.world_aabb_max[2] - inst.world_aabb_min[2]);
+            // Skip tiny grass tufts/pebbles in shadow pass (massive Switch/Ryujinx speedup with zero visual loss)
+            if (hx < 0.75f && hy < 0.75f && hz < 0.75f) continue;
             m3d::Vec3 rel = c - snappedTarget;
             float rx = hx * std::fabs(lightRight.x) + hy * std::fabs(lightRight.y) + hz * std::fabs(lightRight.z);
             float ry = hx * std::fabs(lightUp.x)    + hy * std::fabs(lightUp.y)    + hz * std::fabs(lightUp.z);
@@ -1649,9 +1672,11 @@ void renderFrame(App& app, float dt) {
                 float ey = inst.world_aabb_max[1] - inst.world_aabb_min[1];
                 float ez = inst.world_aabb_max[2] - inst.world_aabb_min[2];
                 float sz = std::max({ex, ey, ez});
-                const float smallCull = rd * 0.72f;
-                const float medCull = rd * 0.92f;
-                if ((sz < 4.5f && nearDist2 > smallCull * smallCull) ||
+                const float tinyCull  = std::min(rd * 0.34f, 115.0f);
+                const float smallCull = std::min(rd * 0.54f, 195.0f);
+                const float medCull   = rd * 0.86f;
+                if ((sz < 2.6f && nearDist2 > tinyCull * tinyCull) ||
+                    (sz < 6.0f && nearDist2 > smallCull * smallCull) ||
                     (sz < 18.0f && nearDist2 > medCull * medCull) ||
                     (nearDist2 > rd * rd)) {
                     culled++;
