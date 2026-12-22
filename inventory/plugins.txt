@@ -1,0 +1,8 @@
+       241  Steamworks.NET.txt
+    145920  x86_64/AudioIn.dll
+  19531704  x86_64/EOSSDK-Win64-Shipping.dll
+     11264  x86_64/MemoryWrapper-x64-Release.dll
+   1244672  x86_64/lib_burst_generated.dll
+    440832  x86_64/opus_egpv.dll
+    319584  x86_64/steam_api64.dll
+    830464  x86_64/webrtc-audio.dll
