@@ -19,8 +19,8 @@ Reverse-engineering and porting/reimplementation feasibility workspace for the S
   - Landfall/Zorro/world (9): `Zorro.AutoLOD`, `Zorro.ControllerSupport`, `Zorro.Core.Runtime`, `Zorro.JiggleBones`, `Zorro.PhotonUtility`, `Zorro.Settings.Runtime`, `Zorro.UI.Runtime`, `pworld`, `Ashley.MeshSplitter`
 - `inventory/managed.txt` — Sorted byte-size inventory of all 223 files in `PEAK_Data/Managed/`
 - `inventory/plugins.txt` — Sorted byte-size inventory of all 8 files in `PEAK_Data/Plugins/`
-- `docs/` — Static analysis and Switch porting assessment docs (`architecture.md`, `platform-blockers.md`, `engine-subsystems.md`)
-- `scratch/` *(gitignored)* — Local Python 3.13 venv (`scratch/.venv` with `UnityPy 1.25.4`), `inspect_assets.py`, and `asset_report.txt`
+- `docs/` — Static analysis and Switch porting assessment docs (`architecture.md`, `platform-blockers.md`, `engine-subsystems.md`, `scene-and-shader-audit.md`, `porting-options.md`)
+- `scratch/` *(gitignored)* — Local Python 3.13 venv (`scratch/.venv` with `UnityPy 1.25.4`), `inspect_assets.py`, `asset_report.txt`, `inspect_deep.py`, and `deep_asset_report.txt`
 
 ## Regenerating the Baseline
 
