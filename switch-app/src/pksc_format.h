@@ -59,11 +59,16 @@ struct TexDesc {
     uint32_t pad[2];
 };
 
+static constexpr uint32_t kMatFlagAlphaClip   = 1u << 0;
+static constexpr uint32_t kMatFlagTransparent = 1u << 1;
+static constexpr uint32_t kMatFlagTriplanar   = 1u << 2;
+static constexpr uint32_t kMatFlagDetailBlend = 1u << 3;
+
 struct MatDesc {
     float base_color[4];
     int32_t albedo_tex_id;
     uint32_t flags;
-    uint32_t pad[2];
+    float uv_scale[2];
 };
 
 struct InstanceDesc {

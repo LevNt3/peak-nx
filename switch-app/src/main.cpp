@@ -23,7 +23,7 @@ constexpr uint32_t kFbHeight = 720;
 constexpr uint32_t kCodeMemSize = 256 * 1024;
 constexpr uint32_t kUploadCmdSize = 64 * 1024;
 constexpr uint32_t kDynCmdSliceSize = 16 * 1024 * 1024; // 16 MiB per frame slot (~60k+ draws unculled)
-constexpr uint32_t kMaxImages = 1024;
+constexpr uint32_t kMaxImages = 2048;
 constexpr uint32_t kMaxSamplers = 1;
 constexpr uint64_t kMaxImageVramBytes = 1536ULL * 1024ULL * 1024ULL; // Safety cap for Switch 1
 
@@ -40,6 +40,7 @@ static_assert(sizeof(FrameUBO) <= DK_UNIFORM_BUF_ALIGNMENT);
 struct alignas(16) DrawUBO {
     float model[16];
     float baseColor[4];
+    float uvScale[4]; // xy = uv_scale
     uint32_t flags[4]; // x=hasTex, y=matFlags
 };
 static_assert(sizeof(DrawUBO) <= DK_UNIFORM_BUF_ALIGNMENT);
@@ -403,6 +404,7 @@ void buildTestScene(App& app) {
     pksc::MatDesc mat{};
     mat.base_color[0] = 0.48f; mat.base_color[1] = 0.72f; mat.base_color[2] = 0.45f; mat.base_color[3] = 1.0f;
     mat.albedo_tex_id = -1;
+    mat.uv_scale[0] = 1.0f; mat.uv_scale[1] = 1.0f;
     app.scene.mats.push_back(mat);
 
     pksc::InstanceDesc inst{};
@@ -839,17 +841,18 @@ void renderFrame(App& app, float dt) {
         dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.scene.idxMem));
 
         DkResHandle lastTex = UINT32_MAX;
-        for (const auto& inst : app.scene.instances) {
-            if (app.frustumCull && !frustum.intersectsAABB(inst.world_aabb_min, inst.world_aabb_max)) {
-                culled++;
-                continue;
-            }
+        std::vector<uint32_t> transparentList;
+        transparentList.reserve(256);
+
+        auto drawInstance = [&](const pksc::InstanceDesc& inst) {
             const auto& mesh = app.scene.meshes[inst.mesh_id];
             const auto& mat = app.scene.mats[inst.mat_id];
 
             DrawUBO dubo{};
             std::memcpy(dubo.model, inst.world_mat, sizeof(dubo.model));
             std::memcpy(dubo.baseColor, mat.base_color, sizeof(dubo.baseColor));
+            dubo.uvScale[0] = (mat.uv_scale[0] != 0.0f) ? mat.uv_scale[0] : 1.0f;
+            dubo.uvScale[1] = (mat.uv_scale[1] != 0.0f) ? mat.uv_scale[1] : 1.0f;
             bool hasTex = (mat.albedo_tex_id >= 0 && static_cast<size_t>(mat.albedo_tex_id) < app.scene.texHandles.size() &&
                            app.scene.texHandles[mat.albedo_tex_id] != dkMakeTextureHandle(0, 0));
             dubo.flags[0] = hasTex ? 1u : 0u;
@@ -865,6 +868,42 @@ void renderFrame(App& app, float dt) {
             dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, mesh.idx_count, 1, mesh.idx_offset, static_cast<int32_t>(mesh.vtx_offset), 0);
             drawn++;
             tris += mesh.idx_count / 3;
+        };
+
+        // Pass 1: Opaque and alpha-cutout geometry
+        for (uint32_t idx = 0; idx < app.scene.instances.size(); ++idx) {
+            const auto& inst = app.scene.instances[idx];
+            if (app.frustumCull && !frustum.intersectsAABB(inst.world_aabb_min, inst.world_aabb_max)) {
+                culled++;
+                continue;
+            }
+            const auto& mat = app.scene.mats[inst.mat_id];
+            if (mat.flags & pksc::kMatFlagTransparent) {
+                transparentList.push_back(idx);
+                continue;
+            }
+            drawInstance(inst);
+        }
+
+        // Pass 2: Alpha-blended transparent geometry (glass, skylights, water)
+        if (!transparentList.empty()) {
+            DkDepthStencilState dsTrans;
+            dkDepthStencilStateDefaults(&dsTrans);
+            dsTrans.depthWriteEnable = false;
+            dkCmdBufBindDepthStencilState(cmd, &dsTrans);
+
+            DkColorState csTrans;
+            dkColorStateDefaults(&csTrans);
+            dkColorStateSetBlendEnable(&csTrans, 0, true);
+            dkCmdBufBindColorState(cmd, &csTrans);
+
+            DkBlendState bs;
+            dkBlendStateDefaults(&bs);
+            dkCmdBufBindBlendState(cmd, 0, &bs);
+
+            for (uint32_t idx : transparentList) {
+                drawInstance(app.scene.instances[idx]);
+            }
         }
     }
 

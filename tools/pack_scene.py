@@ -18,6 +18,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
 import UnityPy
 from UnityPy.enums import TextureFormat
 from UnityPy.export.MeshExporter import MeshHandler
@@ -28,7 +29,7 @@ BUNDLE_0_31 = PEAK_DATA / "StreamingAssets/maps/levels0-31.assetbundle"
 HEADER_FMT = "<4s15I9f3I"  # 112 bytes
 MESH_DESC_FMT = "<4I6f2I"  # 48 bytes
 TEX_DESC_FMT = "<8I"       # 32 bytes
-MAT_DESC_FMT = "<4fi3I"    # 32 bytes
+MAT_DESC_FMT = "<4fiI2f"   # 32 bytes (rgba, tex_id, flags, uv_scale_xy)
 INST_DESC_FMT = "<2I16f6f" # 96 bytes
 VERTEX_FMT = "<3f3f2f"     # 32 bytes
 
@@ -43,6 +44,11 @@ TEX_FMT_RGBA8 = 1
 TEX_FMT_BC1 = 2
 TEX_FMT_BC3 = 3
 TEX_FMT_BC7 = 4
+
+MAT_FLAG_ALPHA_CLIP = 1
+MAT_FLAG_TRANSPARENT = 2
+MAT_FLAG_TRIPLANAR = 4
+MAT_FLAG_DETAIL_BLEND = 8
 
 TEX_FMT_NAMES = {
     TEX_FMT_RGBA8: "RGBA8",
@@ -160,7 +166,10 @@ def resolve_pptr(ref: dict[str, Any] | None,
     return None
 
 
-def extract_mesh_blob(obj: Any) -> tuple[bytes, bytes, int, int, tuple[float, float, float], tuple[float, float, float]] | None:
+def extract_mesh_submeshes(
+    obj: Any,
+) -> tuple[bytes, int, list[tuple[int, bytes, int, tuple[float, float, float], tuple[float, float, float]]]] | None:
+    """Return (vtx_bytes, vtx_count, [(submesh_idx, idx_bytes, idx_count, bmin, bmax), ...])."""
     mesh = obj.read()
     mh = MeshHandler(mesh)
     mh.process()
@@ -171,23 +180,8 @@ def extract_mesh_blob(obj: Any) -> tuple[bytes, bytes, int, int, tuple[float, fl
     normals = mh.m_Normals
     uv0 = mh.m_UV0
 
-    # Collect triangles across all submeshes (flatten list[list[tuple]])
-    tris_by_sm = mh.get_triangles()
-    indices: list[int] = []
-    for sm_tris in tris_by_sm:
-        for tri in sm_tris:
-            if len(tri) == 3:
-                i0, i1, i2 = int(tri[0]), int(tri[1]), int(tri[2])
-                if 0 <= i0 < vc and 0 <= i1 < vc and 0 <= i2 < vc:
-                    indices.append(i0)
-                    indices.append(i1)
-                    indices.append(i2)
-    if not indices:
-        return None
-
     vbuf = bytearray(vc * 32)
-    bmin = [float("inf"), float("inf"), float("inf")]
-    bmax = [float("-inf"), float("-inf"), float("-inf")]
+    positions: list[tuple[float, float, float]] = [(0.0, 0.0, 0.0)] * vc
     has_norm = normals is not None and len(normals) >= vc
     has_uv = uv0 is not None and len(uv0) >= vc
     for i in range(vc):
@@ -195,12 +189,7 @@ def extract_mesh_blob(obj: Any) -> tuple[bytes, bytes, int, int, tuple[float, fl
         px, py, pz = float(v[0]), float(v[1]), float(v[2])
         if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
             px = py = pz = 0.0
-        if px < bmin[0]: bmin[0] = px
-        if py < bmin[1]: bmin[1] = py
-        if pz < bmin[2]: bmin[2] = pz
-        if px > bmax[0]: bmax[0] = px
-        if py > bmax[1]: bmax[1] = py
-        if pz > bmax[2]: bmax[2] = pz
+        positions[i] = (px, py, pz)
         if has_norm:
             n = normals[i]
             nx, ny, nz = float(n[0]), float(n[1]), float(n[2])
@@ -217,12 +206,37 @@ def extract_mesh_blob(obj: Any) -> tuple[bytes, bytes, int, int, tuple[float, fl
             u = w = 0.0
         struct.pack_into(VERTEX_FMT, vbuf, i * 32, px, py, pz, nx, ny, nz, u, w)
 
-    ibuf = struct.pack(f"<{len(indices)}I", *indices)
-    return bytes(vbuf), ibuf, vc, len(indices), (bmin[0], bmin[1], bmin[2]), (bmax[0], bmax[1], bmax[2])
+    tris_by_sm = mh.get_triangles()
+    submeshes: list[tuple[int, bytes, int, tuple[float, float, float], tuple[float, float, float]]] = []
+    for sm_idx, sm_tris in enumerate(tris_by_sm):
+        indices: list[int] = []
+        bmin = [float("inf"), float("inf"), float("inf")]
+        bmax = [float("-inf"), float("-inf"), float("-inf")]
+        for tri in sm_tris:
+            if len(tri) == 3:
+                i0, i1, i2 = int(tri[0]), int(tri[1]), int(tri[2])
+                if 0 <= i0 < vc and 0 <= i1 < vc and 0 <= i2 < vc:
+                    indices.append(i0)
+                    indices.append(i1)
+                    indices.append(i2)
+                    for vi in (i0, i1, i2):
+                        px, py, pz = positions[vi]
+                        if px < bmin[0]: bmin[0] = px
+                        if py < bmin[1]: bmin[1] = py
+                        if pz < bmin[2]: bmin[2] = pz
+                        if px > bmax[0]: bmax[0] = px
+                        if py > bmax[1]: bmax[1] = py
+                        if pz > bmax[2]: bmax[2] = pz
+        if indices:
+            ibuf = struct.pack(f"<{len(indices)}I", *indices)
+            submeshes.append((sm_idx, ibuf, len(indices), (bmin[0], bmin[1], bmin[2]), (bmax[0], bmax[1], bmax[2])))
+    if not submeshes:
+        return None
+    return bytes(vbuf), vc, submeshes
 
 
 def extract_tex_blob(obj: Any, max_uncompressed_dim: int) -> tuple[int, int, int, bytes] | None:
-    """Return (width, height, pksc_format, mip0_bytes) without RGBA32 bloat for BCn."""
+    """Return (width, height, pksc_format, mip0_bytes) in bottom-up Unity/deko3d row order."""
     tt = obj.read_typetree()
     name = str(tt.get("m_Name", ""))
     w = int(tt.get("m_Width", 0) or 0)
@@ -250,30 +264,50 @@ def extract_tex_blob(obj: Any, max_uncompressed_dim: int) -> tuple[int, int, int
         tex = obj.read()
         raw = tex.get_image_data()
         if raw and len(raw) >= need:
-            # Downscale oversized uncompressed RGBA32 only
+            # Downscale oversized uncompressed RGBA32 only (PIL image is top-down -> flip back to bottom-up)
             if pkfmt == TEX_FMT_RGBA8 and max(w, h) > max_uncompressed_dim:
                 img = tex.image.convert("RGBA")
                 img.thumbnail((max_uncompressed_dim, max_uncompressed_dim))
+                img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
                 w, h = img.size
                 raw = img.tobytes()
                 need = w * h * 4
             return w, h, pkfmt, bytes(raw[:need])
 
-    # Fallback: decode non-BCn/non-RGBA32 (e.g. RGB24, Alpha8) to RGBA8 capped at max_uncompressed_dim
-    if tfmt in (TextureFormat.RGB24, TextureFormat.ARGB32, TextureFormat.BGRA32, TextureFormat.Alpha8, TextureFormat.R8, TextureFormat.RGB565, TextureFormat.RGBA4444):
+    # Decode non-BCn/non-RGBA32 (e.g. RGB24, crunched) to RGBA8 capped at max_uncompressed_dim; flip to bottom-up
+    fallback_fmts = {
+        TextureFormat.RGB24, TextureFormat.ARGB32, TextureFormat.BGRA32,
+        TextureFormat.Alpha8, TextureFormat.R8, TextureFormat.RGB565, TextureFormat.RGBA4444,
+        TextureFormat.DXT1Crunched, TextureFormat.DXT5Crunched,
+    }
+    if tfmt in fallback_fmts:
         tex = obj.read()
         img = tex.image.convert("RGBA")
         if max(img.size) > max_uncompressed_dim:
             img.thumbnail((max_uncompressed_dim, max_uncompressed_dim))
+        img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
         w, h = img.size
         return w, h, TEX_FMT_RGBA8, img.tobytes()
 
     return None
 
 
+def _get_uv_scale(te: dict[str, Any] | None) -> tuple[float, float]:
+    if not isinstance(te, dict):
+        return 1.0, 1.0
+    sc = te.get("m_Scale") or {}
+    sx = float(sc.get("x", 1.0) or 1.0)
+    sy = float(sc.get("y", 1.0) or 1.0)
+    if not math.isfinite(sx) or sx == 0.0:
+        sx = 1.0
+    if not math.isfinite(sy) or sy == 0.0:
+        sy = 1.0
+    return sx, sy
+
+
 def parse_material(obj: Any,
                    obj_by_file_pid: dict[tuple[str, int], Any],
-                   external_maps: dict[str, str]) -> tuple[list[float], Any | None, int]:
+                   external_maps: dict[str, str]) -> tuple[list[float], Any | None, int, tuple[float, float]]:
     tt = obj.read_typetree()
     props = tt.get("m_SavedProperties") or {}
     colors = {k: v for k, v in (props.get("m_Colors") or [])}
@@ -287,34 +321,86 @@ def parse_material(obj: Any,
     else:
         base_color = [1.0, 1.0, 1.0, 1.0]
 
-    tex_obj = None
-    for tkey in ("_BaseMap", "_MainTex", "_AlbedoMap", "_Albedo", "_Diffuse"):
-        te = tex_envs.get(tkey)
-        if isinstance(te, dict):
-            cand = resolve_pptr(te.get("m_Texture"), obj.assets_file, obj_by_file_pid, external_maps)
-            if cand is not None and cand.type.name == "Texture2D":
-                tex_obj = cand
-                break
+    tint_raw = colors.get("_Tint")
+    if isinstance(tint_raw, dict):
+        tr, tg, tb = float(tint_raw.get("r", 1.0)), float(tint_raw.get("g", 1.0)), float(tint_raw.get("b", 1.0))
+        if max(tr, tg, tb) > 0.01:
+            base_color[0] *= tr
+            base_color[1] *= tg
+            base_color[2] *= tb
 
     flags = 0
-    if float(floats.get("_AlphaClip", 0.0) or 0.0) >= 0.5:
-        flags |= 1
+    if float(floats.get("_AlphaClip", 0.0) or 0.0) >= 0.2:
+        flags |= MAT_FLAG_ALPHA_CLIP
+
     surface = float(floats.get("_Surface", 0.0) or 0.0)
+    dst_blend = float(floats.get("_DstBlend", 0.0) or 0.0)
     rq = int(tt.get("m_CustomRenderQueue", -1) or -1)
-    if surface >= 0.5 or rq >= 3000 or base_color[3] < 0.99:
-        flags |= 2
-    return base_color, tex_obj, flags
+    # Only mark truly transparent materials (Peak_Standard opaque materials often store _BaseColor.a = 0.0)
+    if surface >= 0.5 or rq >= 3000 or dst_blend >= 0.5:
+        flags |= MAT_FLAG_TRANSPARENT
+    else:
+        base_color[3] = 1.0
+
+    def pick_tex(keys: tuple[str, ...]) -> tuple[Any | None, tuple[float, float]]:
+        for tkey in keys:
+            te = tex_envs.get(tkey)
+            if isinstance(te, dict):
+                cand = resolve_pptr(te.get("m_Texture"), obj.assets_file, obj_by_file_pid, external_maps)
+                if cand is not None and cand.type.name == "Texture2D":
+                    return cand, _get_uv_scale(te)
+        return None, (1.0, 1.0)
+
+    tex_obj = None
+    uv_scale = (1.0, 1.0)
+
+    # 1. Foliage cutout mask (_Shape on GD/FoliageGD)
+    shape_tex, shape_scale = pick_tex(("_Shape",))
+    if shape_tex is not None:
+        tex_obj = shape_tex
+        uv_scale = shape_scale
+        flags |= MAT_FLAG_ALPHA_CLIP
+    else:
+        # 2. Explicit UV albedo (_BaseTexture on W/Peak_Standard, _BaseMap/_MainTex on URP/Character)
+        albedo_tex, albedo_scale = pick_tex(("_BaseTexture", "_BaseMap", "_MainTex", "_AlbedoMap", "_Albedo", "_Diffuse"))
+        if albedo_tex is not None:
+            tex_obj = albedo_tex
+            uv_scale = albedo_scale
+        else:
+            # 3. Peak_Standard triplanar procedural paint/detail mask (_Texture1 / _TopTex)
+            det_tex, _ = pick_tex(("_Texture1", "_TopTex"))
+            if det_tex is not None:
+                tex_obj = det_tex
+                uv1 = float(floats.get("_UV1", 4.0) or 4.0)
+                tp_scale = 1.0 / max(abs(uv1), 0.5) if math.isfinite(uv1) else 0.25
+                uv_scale = (tp_scale, tp_scale)
+                flags |= MAT_FLAG_TRIPLANAR | MAT_FLAG_DETAIL_BLEND
+
+    return base_color, tex_obj, flags, uv_scale
 
 
 def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, max_instances: int) -> None:
     print(f"Packing scene '{scene}' -> {out_path} (target_lod={target_lod}, max_tex_dim={max_tex_dim})")
     envs: list[tuple[str, Any]] = []
     if scene == "airport":
-        paths = [PEAK_DATA / "level3", PEAK_DATA / "sharedassets3.assets", PEAK_DATA / "resources.assets"]
+        paths = [
+            PEAK_DATA / "level3",
+            PEAK_DATA / "sharedassets3.assets",
+            PEAK_DATA / "sharedassets1.assets",
+            PEAK_DATA / "sharedassets0.assets",
+            PEAK_DATA / "resources.assets",
+            PEAK_DATA / "globalgamemanagers.assets",
+        ]
         envs = load_assets_env(paths)
         scene_file_name = "level3"
     elif scene == "level0":
-        paths = [BUNDLE_0_31, PEAK_DATA / "resources.assets"]
+        paths = [
+            BUNDLE_0_31,
+            PEAK_DATA / "resources.assets",
+            PEAK_DATA / "sharedassets1.assets",
+            PEAK_DATA / "sharedassets0.assets",
+            PEAK_DATA / "globalgamemanagers.assets",
+        ]
         envs = load_assets_env(paths)
         scene_file_name = "BuildPlayer-Level_0"
     else:
@@ -384,6 +470,9 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
             tt = obj.read_typetree()
             if not bool(tt.get("m_Enabled", True)):
                 continue
+            # Skip ShadowCastingMode.ShadowsOnly (3) invisible blocker slabs
+            if int(tt.get("m_CastShadows", 1) or 0) == 3:
+                continue
             go_pid = int((tt.get("m_GameObject") or {}).get("m_PathID", 0) or 0)
             mats = tt.get("m_Materials") or []
             mesh_renderers[go_pid] = mats
@@ -421,14 +510,15 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
             active_cache[node] = wact
         return wmat, wact
 
-    # Pack unique meshes, textures, materials, and instances
-    mesh_id_map: dict[tuple[str, int], int] = {}
+    # Pack unique meshes (per-submesh), textures, materials, and instances
+    # mesh_submesh_map: (file, pid) -> list[(submesh_idx, mesh_desc_id)] or [] on failure
+    mesh_submesh_map: dict[tuple[str, int], list[tuple[int, int]]] = {}
     tex_id_map: dict[tuple[str, int], int] = {}
     mat_id_map: dict[tuple[str, int], int] = {}
 
     mesh_descs: list[tuple[int, int, int, int, tuple[float, float, float], tuple[float, float, float]]] = []
     tex_descs: list[tuple[int, int, int, int, int, int]] = []
-    mat_descs: list[tuple[list[float], int, int]] = []
+    mat_descs: list[tuple[list[float], int, int, tuple[float, float]]] = []
     inst_descs: list[tuple[int, int, list[float], list[float], list[float]]] = []
 
     vtx_blob = bytearray()
@@ -436,7 +526,7 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
     tex_blob = bytearray()
 
     default_mat_id = 0
-    mat_descs.append(([0.75, 0.78, 0.82, 1.0], -1, 0))
+    mat_descs.append(([0.75, 0.78, 0.82, 1.0], -1, 0, (1.0, 1.0)))
 
     scene_min = [float("inf"), float("inf"), float("inf")]
     scene_max = [float("-inf"), float("-inf"), float("-inf")]
@@ -445,6 +535,45 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
     mesh_fail = 0
     tex_fail = 0
     tex_fmt_counts: Counter[int] = Counter()
+
+    def get_or_pack_material(mat_ref: dict[str, Any], src_file: Any) -> int:
+        nonlocal tex_fail
+        mat_obj = resolve_pptr(mat_ref, src_file, obj_by_file_pid, external_maps)
+        if mat_obj is None or mat_obj.type.name != "Material":
+            return default_mat_id
+        mtkey = (mat_obj.assets_file.name, mat_obj.path_id)
+        if mtkey in mat_id_map:
+            return mat_id_map[mtkey]
+        try:
+            base_color, tex_obj, mflags, uv_scale = parse_material(mat_obj, obj_by_file_pid, external_maps)
+        except Exception:
+            base_color, tex_obj, mflags, uv_scale = ([1.0, 1.0, 1.0, 1.0], None, 0, (1.0, 1.0))
+        tid = -1
+        if tex_obj is not None:
+            tkey = (tex_obj.assets_file.name, tex_obj.path_id)
+            if tkey not in tex_id_map:
+                tres = None
+                try:
+                    tres = extract_tex_blob(tex_obj, max_tex_dim)
+                except Exception:
+                    tres = None
+                if tres is None:
+                    tex_fail += 1
+                    tex_id_map[tkey] = -1
+                else:
+                    tw, th, tf, tbytes = tres
+                    pad_bytes(tex_blob, 512)
+                    toff = len(tex_blob)
+                    tex_blob.extend(tbytes)
+                    tid = len(tex_descs)
+                    tex_id_map[tkey] = tid
+                    tex_descs.append((tw, th, 1, tf, toff, len(tbytes)))
+                    tex_fmt_counts[tf] += 1
+            tid = tex_id_map[tkey]
+        new_mat_id = len(mat_descs)
+        mat_id_map[mtkey] = new_mat_id
+        mat_descs.append((base_color, tid, mflags, uv_scale))
+        return new_mat_id
 
     for go_pid, mref, mf_file in mesh_filters:
         if max_instances > 0 and len(inst_descs) >= max_instances:
@@ -456,6 +585,8 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
         if tr_pid is None:
             continue
         go_name, _ = go_info.get(go_pid, ("", True))
+        if go_name.lower() in ("post fog", "fogvolume"):
+            continue
         # Prune redundant LOD levels for massive scenes
         lod_m = LOD_SUFFIX_RE.search(go_name)
         if lod_m and int(lod_m.group(1)) != target_lod:
@@ -476,71 +607,44 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
         if mobj is None or mobj.type.name != "Mesh":
             continue
         mkey = (mobj.assets_file.name, mobj.path_id)
-        if mkey not in mesh_id_map:
+        if mkey not in mesh_submesh_map:
             res = None
             try:
-                res = extract_mesh_blob(mobj)
+                res = extract_mesh_submeshes(mobj)
             except Exception:
                 res = None
             if res is None:
                 mesh_fail += 1
-                mesh_id_map[mkey] = -1
+                mesh_submesh_map[mkey] = []
                 continue
-            vb, ib, vc, ic, bmin, bmax = res
+            vb, vc, submeshes = res
             voff = len(vtx_blob) // 32
-            ioff = len(idx_blob) // 4
             vtx_blob.extend(vb)
-            idx_blob.extend(ib)
-            mid = len(mesh_descs)
-            mesh_id_map[mkey] = mid
-            mesh_descs.append((voff, vc, ioff, ic, bmin, bmax))
-        mid = mesh_id_map[mkey]
-        if mid < 0:
+            sm_ids: list[tuple[int, int]] = []
+            for sm_idx, ib, ic, bmin, bmax in submeshes:
+                ioff = len(idx_blob) // 4
+                idx_blob.extend(ib)
+                mid = len(mesh_descs)
+                mesh_descs.append((voff, vc, ioff, ic, bmin, bmax))
+                sm_ids.append((sm_idx, mid))
+            mesh_submesh_map[mkey] = sm_ids
+
+        sm_ids = mesh_submesh_map[mkey]
+        if not sm_ids:
             continue
 
-        # Material (submesh 0 material for vertical-slice renderer)
-        mat_id = default_mat_id
-        mat_obj = resolve_pptr(mats[0], renderer_files[go_pid], obj_by_file_pid, external_maps)
-        if mat_obj is not None and mat_obj.type.name == "Material":
-            mtkey = (mat_obj.assets_file.name, mat_obj.path_id)
-            if mtkey not in mat_id_map:
-                try:
-                    base_color, tex_obj, mflags = parse_material(mat_obj, obj_by_file_pid, external_maps)
-                except Exception:
-                    base_color, tex_obj, mflags = ([1.0, 1.0, 1.0, 1.0], None, 0)
-                tid = -1
-                if tex_obj is not None:
-                    tkey = (tex_obj.assets_file.name, tex_obj.path_id)
-                    if tkey not in tex_id_map:
-                        tres = None
-                        try:
-                            tres = extract_tex_blob(tex_obj, max_tex_dim)
-                        except Exception:
-                            tres = None
-                        if tres is None:
-                            tex_fail += 1
-                            tex_id_map[tkey] = -1
-                        else:
-                            tw, th, tf, tbytes = tres
-                            pad_bytes(tex_blob, 512)
-                            toff = len(tex_blob)
-                            tex_blob.extend(tbytes)
-                            tid = len(tex_descs)
-                            tex_id_map[tkey] = tid
-                            tex_descs.append((tw, th, 1, tf, toff, len(tbytes)))
-                            tex_fmt_counts[tf] += 1
-                    tid = tex_id_map[tkey]
-                new_mat_id = len(mat_descs)
-                mat_id_map[mtkey] = new_mat_id
-                mat_descs.append((base_color, tid, mflags))
-            mat_id = mat_id_map[mtkey]
-
-        _, _, _, _, mbmin, mbmax = mesh_descs[mid]
-        wmin, wmax = transform_aabb(wmat, mbmin, mbmax)
-        for i in range(3):
-            if wmin[i] < scene_min[i]: scene_min[i] = wmin[i]
-            if wmax[i] > scene_max[i]: scene_max[i] = wmax[i]
-        inst_descs.append((mid, mat_id, wmat, wmin, wmax))
+        rfile = renderer_files[go_pid]
+        for sm_idx, mid in sm_ids:
+            if max_instances > 0 and len(inst_descs) >= max_instances:
+                break
+            mat_ref = mats[sm_idx] if sm_idx < len(mats) else mats[-1]
+            mat_id = get_or_pack_material(mat_ref, rfile)
+            _, _, _, _, mbmin, mbmax = mesh_descs[mid]
+            wmin, wmax = transform_aabb(wmat, mbmin, mbmax)
+            for i in range(3):
+                if wmin[i] < scene_min[i]: scene_min[i] = wmin[i]
+                if wmax[i] > scene_max[i]: scene_max[i] = wmax[i]
+            inst_descs.append((mid, mat_id, wmat, wmin, wmax))
 
     if not inst_descs:
         raise RuntimeError(f"Zero instances extracted for '{scene}'!")
@@ -559,8 +663,8 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
     pad_bytes(out, 16)
 
     mat_table_off = len(out)
-    for col, tid, flags in mat_descs:
-        out.extend(struct.pack(MAT_DESC_FMT, *col, tid, flags, 0, 0))
+    for col, tid, flags, uv_scale in mat_descs:
+        out.extend(struct.pack(MAT_DESC_FMT, *col, tid, flags, uv_scale[0], uv_scale[1]))
     pad_bytes(out, 16)
 
     tex_table_off = len(out)
@@ -652,9 +756,9 @@ def verify_pksc(path: Path) -> None:
         assert toff + tsz <= tx_sz, f"tex {k} OOB"
 
     for k in range(mtc):
-        r, g, b, a, tid, flags, _, _ = struct.unpack_from(MAT_DESC_FMT, data, mt_off + k * 32)
+        r, g, b, a, tid, flags, usx, usy = struct.unpack_from(MAT_DESC_FMT, data, mt_off + k * 32)
         assert -1 <= tid < tc, f"mat {k} bad tex id {tid}"
-        assert is_finite_list((r, g, b, a))
+        assert is_finite_list((r, g, b, a, usx, usy))
 
     for k in range(ic):
         mid, mat_id, *rest = struct.unpack_from(INST_DESC_FMT, data, i_off + k * 96)

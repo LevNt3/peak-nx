@@ -13,7 +13,8 @@ layout (std140, binding = 0) uniform FrameUBO {
 layout (std140, binding = 1) uniform DrawUBO {
     mat4 uModel;
     vec4 uBaseColor;
-    uvec4 uFlags; // x = hasTex, y = matFlags
+    vec4 uUvScale; // xy = uvScale (or triplanar scale)
+    uvec4 uFlags;  // x = hasTex, y = matFlags
 };
 
 layout (location = 0) out vec3 outWorldNormal;
@@ -27,5 +28,5 @@ void main()
     outWorldPos = worldPos.xyz;
     // Assume mostly uniform scale for vertical slice normals
     outWorldNormal = normalize(mat3(uModel) * inNormal);
-    outUV = inUV;
+    outUV = inUV * uUvScale.xy;
 }
