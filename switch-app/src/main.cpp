@@ -443,8 +443,9 @@ void loadPkuiPack(App& app) {
         offsets[i] = alignUp64(totalBytes, al);
         totalBytes = offsets[i] + sz;
         maxData = std::max(maxData, app.ui.sprites[i].data_size);
-        // Locate UI_Blur (202x202 with 82px borders) for dynamic settings/pause rows
-        if (app.spriteIdxBlur < 0 && app.ui.sprites[i].tex_w == 202 && app.ui.sprites[i].border[0] > 70.0f) {
+        // Locate UI_Blur (202x202 with 82px borders on all 4 sides, not UI_Blur_Arrow)
+        if (app.spriteIdxBlur < 0 && app.ui.sprites[i].tex_w == 202 &&
+            app.ui.sprites[i].border[0] > 70.0f && app.ui.sprites[i].border[1] > 70.0f) {
             app.spriteIdxBlur = static_cast<int32_t>(i);
         }
     }
@@ -1238,30 +1239,32 @@ void buildUI(App& app) {
 
     // ---------- Overlays (Real Unity Pages!) ----------
     if (app.overlay == Overlay::Settings) {
-        st.selectedGroup = (app.settingsCursor == 8) ? static_cast<uint32_t>(pkui::kGroupSettingsBack) : 0u;
+        st.selectedGroup = (app.settingsCursor == 9) ? static_cast<uint32_t>(pkui::kGroupSettingsBack) : 0u;
         // Real Unity SettingsPage backdrop, SETTINGS header, and red UI_Banner BACK button!
         u.renderUnityPage(pkui::kPageSettings, st);
 
-        char vals[8][32];
+        char vals[9][32];
         std::snprintf(vals[0], sizeof(vals[0]), "< %.2fx >", app.settings.sensitivity);
         std::snprintf(vals[1], sizeof(vals[1]), "< %s >", app.settings.invertY ? "ON" : "OFF");
         std::snprintf(vals[2], sizeof(vals[2]), "< %s >", app.settings.invertX ? "ON" : "OFF");
         std::snprintf(vals[3], sizeof(vals[3]), "< %.0f >", app.settings.fov);
-        std::snprintf(vals[4], sizeof(vals[4]), "< %s >", app.settings.jumpToClimb ? "ON" : "OFF");
-        std::snprintf(vals[5], sizeof(vals[5]), "< %s >", app.settings.frustumCull ? "ON" : "OFF");
-        std::snprintf(vals[6], sizeof(vals[6]), "< %s >", app.settings.showPerfHud ? "ON" : "OFF");
-        std::snprintf(vals[7], sizeof(vals[7]), "[A]");
-        static const char* kLabels[8] = {
+        std::snprintf(vals[4], sizeof(vals[4]), "< %.0fm >", app.settings.renderDistance);
+        std::snprintf(vals[5], sizeof(vals[5]), "< %s >", app.settings.jumpToClimb ? "ON" : "OFF");
+        std::snprintf(vals[6], sizeof(vals[6]), "< %s >", app.settings.frustumCull ? "ON" : "OFF");
+        std::snprintf(vals[7], sizeof(vals[7]), "< %s >", app.settings.showPerfHud ? "ON" : "OFF");
+        std::snprintf(vals[8], sizeof(vals[8]), "[A]");
+        static const char* kLabels[9] = {
             "LOOK SENSITIVITY", "INVERT Y AXIS", "INVERT X AXIS", "FIELD OF VIEW",
-            "JUMP TO CLIMB", "FRUSTUM CULLING", "SHOW PERF HUD", "RE-RUN FIRST-TIME SETUP"
+            "RENDER DISTANCE", "JUMP TO CLIMB", "FRUSTUM CULLING", "SHOW PERF HUD",
+            "RE-RUN FIRST-TIME SETUP"
         };
-        for (int i = 0; i < 8; ++i) {
-            float ry = 138.0f + i * 54.0f;
+        for (int i = 0; i < 9; ++i) {
+            float ry = 128.0f + i * 48.0f;
             bool sel = (app.settingsCursor == i);
-            drawBlurPanel(app, 320, ry, 640, 44, sel ? 0.78f : 0.24f, sel ? 0.64f : 0.22f, sel ? 0.48f : 0.21f, sel ? 0.96f : 0.78f);
+            drawBlurPanel(app, 320, ry, 640, 40, sel ? 0.78f : 0.24f, sel ? 0.64f : 0.22f, sel ? 0.48f : 0.21f, sel ? 0.96f : 0.78f);
             float tr = sel ? 0.24f : 0.90f, tg = sel ? 0.18f : 0.89f, tb = sel ? 0.15f : 0.82f;
-            u.drawTextSimple(344, ry + 5, 420, 34, 21.0f, 1, kLabels[i], tr, tg, tb, 1.0f);
-            u.drawTextSimple(750, ry + 5, 186, 34, 21.0f, 4, vals[i], tr, tg, tb, 1.0f);
+            u.drawTextSimple(344, ry + 4, 420, 32, 20.0f, 1, kLabels[i], tr, tg, tb, 1.0f);
+            u.drawTextSimple(750, ry + 4, 186, 32, 20.0f, 4, vals[i], tr, tg, tb, 1.0f);
         }
     } else if (app.overlay == Overlay::Credits) {
         u.drawRect(0, 0, 1280, 720, 0.04f, 0.05f, 0.07f, 0.88f);
@@ -1324,11 +1327,14 @@ void buildUI(App& app) {
         int idx = std::clamp(app.boardingAscent + 1, 0, 8);
         u.drawRect(0, 0, 1280, 720, 0.0f, 0.0f, 0.0f, 0.60f);
         st.selectedGroup = pkui::kGroupBpStart;
+        if (app.boardingAscent <= -1) st.disabledGroupMask |= (1u << pkui::kGroupBpDec);
+        if (app.boardingAscent >= 7)  st.disabledGroupMask |= (1u << pkui::kGroupBpInc);
         st.bpAscentTitle = kAscTitles[idx];
         st.bpAscentDesc = kAscDescs[idx];
-        // Real Unity BoardingPass (33 real nodes from level3: ticket, EarthPlane, barcode, Logo, START button, Ascent box!)
+        // Real Unity BoardingPass (33 real nodes from level3, hardware stencil-masked to Panel's rounded ticket!)
         u.renderUnityPage(pkui::kPageBoardingPass, st);
-        u.drawTextSimple(0, 560, 1280, 32, 18.0f, 2, "[LEFT/RIGHT] CHANGE ASCENT   [A] START FLIGHT   [B] CLOSE", 0.92f, 0.90f, 0.82f, 0.95f);
+        drawBlurPanel(app, 310, 548, 660, 36, 0.08f, 0.10f, 0.14f, 0.78f);
+        u.drawTextSimple(310, 551, 660, 30, 18.0f, 2, "[LEFT/RIGHT] CHANGE ASCENT   [A] START FLIGHT   [B] CLOSE", 0.92f, 0.90f, 0.82f, 0.98f);
     } else if (app.overlay == Overlay::Pause) {
         u.drawRect(0, 0, 1280, 720, 0.0f, 0.0f, 0.0f, 0.72f);
         drawBlurPanel(app, 420, 120, 440, 470, 0.16f, 0.14f, 0.13f, 0.95f);
@@ -1396,12 +1402,13 @@ void renderFrame(App& app, float dt) {
     m3d::Vec3 camRight = m3d::normalize(m3d::cross({0.0f, 1.0f, 0.0f}, forward));
     m3d::Vec3 camUp = m3d::cross(forward, camRight);
 
-    // Scene-specific render distance & fog matched so fog 100% hides the cull edge!
-    float fogStart = 45.0f, fogEnd = 285.0f, zFar = 340.0f;
+    // Scene-specific render distance & sky-matched fog scaled dynamically from Settings Render Distance
+    const float rd = std::clamp(app.settings.renderDistance, 150.0f, 700.0f);
+    float fogStart = rd * 0.24f, fogEnd = rd * 0.90f, zFar = rd + 80.0f;
     if (app.scene.kind == SceneKind::Title) {
-        fogStart = 90.0f; fogEnd = 520.0f; zFar = 700.0f;
+        fogStart = 110.0f; fogEnd = 560.0f; zFar = 740.0f;
     } else if (app.scene.kind == SceneKind::Airport) {
-        fogStart = 120.0f; fogEnd = 620.0f; zFar = 800.0f;
+        fogStart = 180.0f; fogEnd = 680.0f; zFar = 820.0f;
     }
 
     float aspect = static_cast<float>(kFbWidth) / kFbHeight;
@@ -1452,6 +1459,7 @@ void renderFrame(App& app, float dt) {
         DkShader const* shShaders[2] = {&app.shadowVsh, &app.shadowFsh};
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shShaders, 2);
         DkRasterizerState sRast; dkRasterizerStateDefaults(&sRast);
+        sRast.frontFace = DkFrontFace_CW;
         sRast.cullMode = DkFace_None;
         sRast.depthBiasEnableMask = DkPolygonFlag_Fill;
         dkCmdBufBindRasterizerState(cmd, &sRast);
@@ -1506,7 +1514,9 @@ void renderFrame(App& app, float dt) {
     if (draw3d) {
         DkShader const* skyShaders[2] = {&app.skyVsh, &app.skyFsh};
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, skyShaders, 2);
-        DkRasterizerState rast; dkRasterizerStateDefaults(&rast); rast.cullMode = DkFace_None;
+        DkRasterizerState rast; dkRasterizerStateDefaults(&rast);
+        rast.frontFace = DkFrontFace_CW;
+        rast.cullMode = DkFace_None;
         dkCmdBufBindRasterizerState(cmd, &rast);
         DkMultisampleState ms; dkMultisampleStateDefaults(&ms);
         dkCmdBufBindMultisampleState(cmd, &ms);
@@ -1525,7 +1535,9 @@ void renderFrame(App& app, float dt) {
         DkShader const* shaders[2] = {&app.vsh, &app.fsh};
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
 
-        DkRasterizerState rast; dkRasterizerStateDefaults(&rast); rast.cullMode = DkFace_None;
+        DkRasterizerState rast; dkRasterizerStateDefaults(&rast);
+        rast.frontFace = DkFrontFace_CW;
+        rast.cullMode = DkFace_None;
         dkCmdBufBindRasterizerState(cmd, &rast);
         DkMultisampleState ms; dkMultisampleStateDefaults(&ms);
         dkCmdBufBindMultisampleState(cmd, &ms);
@@ -1596,9 +1608,11 @@ void renderFrame(App& app, float dt) {
                 float ey = inst.world_aabb_max[1] - inst.world_aabb_min[1];
                 float ez = inst.world_aabb_max[2] - inst.world_aabb_min[2];
                 float sz = std::max({ex, ey, ez});
-                if ((sz < 4.5f && nearDist2 > 110.0f * 110.0f) ||
-                    (sz < 18.0f && nearDist2 > 210.0f * 210.0f) ||
-                    (nearDist2 > 295.0f * 295.0f)) {
+                const float smallCull = rd * 0.72f;
+                const float medCull = rd * 0.92f;
+                if ((sz < 4.5f && nearDist2 > smallCull * smallCull) ||
+                    (sz < 18.0f && nearDist2 > medCull * medCull) ||
+                    (nearDist2 > rd * rd)) {
                     culled++;
                     continue;
                 }
@@ -1630,7 +1644,9 @@ void renderFrame(App& app, float dt) {
         DkShader const* uiShaders[2] = {&app.uiVsh, &app.uiFsh};
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, uiShaders, 2);
 
-        DkRasterizerState rast; dkRasterizerStateDefaults(&rast); rast.cullMode = DkFace_None;
+        DkRasterizerState rast; dkRasterizerStateDefaults(&rast);
+        rast.frontFace = DkFrontFace_CW;
+        rast.cullMode = DkFace_None;
         dkCmdBufBindRasterizerState(cmd, &rast);
         DkMultisampleState ms; dkMultisampleStateDefaults(&ms);
         dkCmdBufBindMultisampleState(cmd, &ms);
@@ -1655,7 +1671,32 @@ void renderFrame(App& app, float dt) {
         dkCmdBufBindVtxBufferState(cmd, &uiVbuf, 1);
         dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.uiVtxMem[slot]), dkMemBlockGetSize(app.uiVtxMem[slot]));
 
+        uint8_t curSt = 255;
         for (const auto& b : app.ui.batches) {
+            if (b.stencilMode != curSt) {
+                curSt = b.stencilMode;
+                DkDepthStencilState dsBatch; dkDepthStencilStateDefaults(&dsBatch);
+                dsBatch.depthTestEnable = false;
+                dsBatch.depthWriteEnable = false;
+                if (curSt == 1) {
+                    // Unity Mask write: stamp ref=1 inside Panel's SDF-cutout rounded rect
+                    dsBatch.stencilTestEnable = true;
+                    dsBatch.stencilFrontCompareOp = DkCompareOp_Always;
+                    dsBatch.stencilBackCompareOp = DkCompareOp_Always;
+                    dsBatch.stencilFrontPassOp = DkStencilOp_Replace;
+                    dsBatch.stencilBackPassOp = DkStencilOp_Replace;
+                    dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, 0xFF, 1, 0xFF);
+                } else if (curSt == 2) {
+                    // Unity Mask test: clip children cleanly to stencil == 1
+                    dsBatch.stencilTestEnable = true;
+                    dsBatch.stencilFrontCompareOp = DkCompareOp_Equal;
+                    dsBatch.stencilBackCompareOp = DkCompareOp_Equal;
+                    dsBatch.stencilFrontPassOp = DkStencilOp_Keep;
+                    dsBatch.stencilBackPassOp = DkStencilOp_Keep;
+                    dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, 0x00, 1, 0xFF);
+                }
+                dkCmdBufBindDepthStencilState(cmd, &dsBatch);
+            }
             dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, b.tex);
             dkCmdBufDraw(cmd, DkPrimitive_Triangles, b.vertCount, 1, b.firstVert, 0);
         }
@@ -1713,32 +1754,33 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
     }
 
     if (app.overlay == Overlay::Settings) {
-        if (dy != 0) app.settingsCursor = (app.settingsCursor + dy + 9) % 9;
+        if (dy != 0) app.settingsCursor = (app.settingsCursor + dy + 10) % 10;
         if (dx != 0) {
             switch (app.settingsCursor) {
                 case 0: app.settings.sensitivity = std::clamp(app.settings.sensitivity + dx * 0.1f, 0.4f, 2.5f); break;
                 case 1: app.settings.invertY = !app.settings.invertY; break;
                 case 2: app.settings.invertX = !app.settings.invertX; break;
                 case 3: app.settings.fov = std::clamp(app.settings.fov + dx * 5.0f, 55.0f, 95.0f); break;
-                case 4: app.settings.jumpToClimb = !app.settings.jumpToClimb; break;
-                case 5: app.settings.frustumCull = !app.settings.frustumCull; break;
-                case 6: app.settings.showPerfHud = !app.settings.showPerfHud; break;
+                case 4: app.settings.renderDistance = std::clamp(app.settings.renderDistance + dx * 25.0f, 150.0f, 700.0f); break;
+                case 5: app.settings.jumpToClimb = !app.settings.jumpToClimb; break;
+                case 6: app.settings.frustumCull = !app.settings.frustumCull; break;
+                case 7: app.settings.showPerfHud = !app.settings.showPerfHud; break;
                 default: break;
             }
         }
         if (kDown & HidNpadButton_A) {
             if (app.settingsCursor == 1) app.settings.invertY = !app.settings.invertY;
             else if (app.settingsCursor == 2) app.settings.invertX = !app.settings.invertX;
-            else if (app.settingsCursor == 4) app.settings.jumpToClimb = !app.settings.jumpToClimb;
-            else if (app.settingsCursor == 5) app.settings.frustumCull = !app.settings.frustumCull;
-            else if (app.settingsCursor == 6) app.settings.showPerfHud = !app.settings.showPerfHud;
-            else if (app.settingsCursor == 7) {
+            else if (app.settingsCursor == 5) app.settings.jumpToClimb = !app.settings.jumpToClimb;
+            else if (app.settingsCursor == 6) app.settings.frustumCull = !app.settings.frustumCull;
+            else if (app.settingsCursor == 7) app.settings.showPerfHud = !app.settings.showPerfHud;
+            else if (app.settingsCursor == 8) {
                 app.settings.firstLaunchDone = false;
                 app.settings.save();
                 app.overlay = Overlay::None;
                 app.state = AppState::FirstTimeSetup;
                 return;
-            } else if (app.settingsCursor == 8) {
+            } else if (app.settingsCursor == 9) {
                 app.settings.save();
                 app.overlay = app.overlayReturn;
                 return;

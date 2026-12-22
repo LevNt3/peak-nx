@@ -57,6 +57,8 @@ FLAG_HIDDEN = 1
 FLAG_PRESERVE_ASPECT = 2
 FLAG_WORD_WRAP = 4
 FLAG_SDF_CUTOUT = 8
+FLAG_MASK_WRITE = 16
+FLAG_MASK_TEST = 32
 
 TAG_NONE = 0
 TAG_PRE_UNITY = 1
@@ -271,6 +273,7 @@ class SceneUIExtractor:
         self.loc_keys: dict[int, str] = {}
         self.hlayouts: dict[int, dict[str, Any]] = {}
         self.vlayouts: dict[int, dict[str, Any]] = {}
+        self.masks: set[int] = set()
 
         for o in env.objects:
             t = o.type.name
@@ -304,6 +307,9 @@ class SceneUIExtractor:
                 elif "m_Spacing" in tt and "m_Padding" in tt and "m_ChildAlignment" in tt:
                     # HorizontalLayoutGroup / VerticalLayoutGroup (e.g. ScoutHiker icons row)
                     self.hlayouts[gp] = tt
+                elif "m_ShowMaskGraphic" in tt:
+                    if bool(tt.get("m_Enabled", True)):
+                        self.masks.add(gp)
 
     def resolve(self, ref: Any, sf: Any) -> Any:
         if not isinstance(ref, dict): return None
@@ -405,8 +411,24 @@ def pack_ui(out_path: Path) -> None:
         except Exception:
             sprite_map[key] = -1
             return -1
+        # Restore tight-packed Unity Sprite transparent margin from m_Rect + textureRectOffset
+        r = tt.get("m_Rect") or {}
+        rw = int(round(float(r.get("width", 0.0) or 0.0)))
+        rh = int(round(float(r.get("height", 0.0) or 0.0)))
+        rd = tt.get("m_RD") or {}
+        off = rd.get("textureRectOffset") or {}
+        ox = int(round(float(off.get("x", 0.0) or 0.0)))
+        oy = int(round(float(off.get("y", 0.0) or 0.0)))
+        if sname != "DottedLine" and (rw > img.width + 1 or rh > img.height + 1):
+            cw = max(rw, img.width)
+            ch = max(rh, img.height)
+            canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+            px = max(0, min(cw - img.width, ox))
+            py = max(0, min(ch - img.height, ch - oy - img.height))
+            canvas.paste(img, (px, py))
+            img = canvas
         orig_w, orig_h = img.size
-        max_dim = 512 if sname in ("Logo", "Logo_Blurred", "LandCrab", "rgb_landfall_monocrome_white_transparent_T", "White_Vertical3x") else 256
+        max_dim = 512 if sname in ("Logo", "Logo_Blurred", "Logo@4x 1", "LandCrab", "rgb_landfall_monocrome_white_transparent_T", "White_Vertical3x") else 256
         scale = 1.0
         if max(orig_w, orig_h) > max_dim:
             scale = max_dim / max(orig_w, orig_h)
@@ -474,7 +496,8 @@ def pack_ui(out_path: Path) -> None:
                         include_inactive_names: set[str],
                         skip_names: set[str],
                         tag_fn: Any, group_fn: Any,
-                        force_active_root: bool = False) -> None:
+                        force_active_root: bool = False,
+                        in_mask: bool = False) -> None:
         gp, fp, kids, rt = ext.rts[rt_pid]
         nm, act = ext.gos.get(gp, ("", True))
         if nm in skip_names:
@@ -490,6 +513,7 @@ def pack_ui(out_path: Path) -> None:
         cur_path = f"{path_prefix}/{nm}" if path_prefix else nm
         cur_group = group_fn(nm, cur_path, group_id)
         cur_tag = tag_fn(nm, cur_path)
+        is_mask_node = (gp in ext.masks)
 
         # Emit Image if present
         if gp in ext.imgs:
@@ -510,6 +534,10 @@ def pack_ui(out_path: Path) -> None:
                 # Scouts/UI SDF-cutout sprites (UI_Blur*, UI_Banner) get razor-sharp alpha cutoff, except soft Shadows
                 if nm != "Shadow" and (sname.startswith("UI_Blur") or sname == "UI_Banner"):
                     flags |= FLAG_SDF_CUTOUT
+                if is_mask_node:
+                    flags |= FLAG_MASK_WRITE
+                elif in_mask:
+                    flags |= FLAG_MASK_TEST
                 emit_node(KIND_IMAGE, cur_tag, cur_group, sid, itype, 0, "", 0.0, col,
                           mworld, cw, ch, pv_x, pv_y, ppu_mul, flags)
 
@@ -534,15 +562,21 @@ def pack_ui(out_path: Path) -> None:
                     flags |= FLAG_HIDDEN
                 if bool(ttt.get("m_enableWordWrapping", True)):
                     flags |= FLAG_WORD_WRAP
+                if in_mask:
+                    flags |= FLAG_MASK_TEST
                 emit_node(KIND_TEXT, cur_tag, cur_group, -1, 0, align, clean_txt, fsz, col,
                           mworld, cw, ch, pv_x, pv_y, 1.0, flags)
 
-        # Handle HorizontalLayoutGroup on Icons (4 ScoutHikers inside wooden buttons!)
-        if gp in ext.hlayouts and nm == "Icons":
+        child_in_mask = in_mask or is_mask_node
+
+        # Handle HorizontalLayoutGroup on Icons (4 ScoutHikers) and BoardingPass/Scouts (centered single solo scout)
+        if gp in ext.hlayouts and nm in ("Icons", "Scouts"):
             hl = ext.hlayouts[gp]
             spacing = float(hl.get("m_Spacing", -4.0) or 0.0)
             active_kids = [k for k in kids if k in ext.rts and ext.gos.get(ext.rts[k][0], ("", False))[1]
                            and ext.rts[k][0] in ext.imgs]
+            if nm == "Scouts" and active_kids:
+                active_kids = active_kids[:1]  # offline solo: center single scout icon
             sizes = []
             for k in active_kids:
                 krt = ext.rts[k][3]
@@ -559,15 +593,16 @@ def pack_ui(out_path: Path) -> None:
                 col = (float(col_d.get("r", 1.0)), float(col_d.get("g", 1.0)),
                        float(col_d.get("b", 1.0)), float(col_d.get("a", 1.0)))
                 sid = get_or_pack_sprite(sp_obj)
+                kflags = FLAG_MASK_TEST if child_in_mask else 0
                 emit_node(KIND_IMAGE, TAG_NONE, cur_group, sid, int(itt.get("m_Type", 0) or 0),
-                          0, "", 0.0, col, km, kw, kh, 0.5, 0.5, 1.0, 0)
+                          0, "", 0.0, col, km, kw, kh, 0.5, 0.5, 1.0, kflags)
                 cx_cur += kw + spacing
             return
 
         for k in kids:
             if k in ext.rts:
                 walk_unity_tree(ext, k, cw, ch, pv_x, pv_y, mworld, cur_group, cur_path,
-                                include_inactive_names, skip_names, tag_fn, group_fn, False)
+                                include_inactive_names, skip_names, tag_fn, group_fn, False, child_in_mask)
 
     canvas_mat = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)  # origin at bottom-left (0,0) of 1920x1080
 
@@ -664,7 +699,7 @@ def pack_ui(out_path: Path) -> None:
         def bp_tag(nm: str, path: str) -> int:
             if nm == "Title" and "Ascent" in path: return TAG_BP_ASCENT_TITLE
             if nm == "Description" and "Ascent" in path: return TAG_BP_ASCENT_DESC
-            if nm == "PlayerName": return TAG_BP_REWARD_GROUP
+            if nm in ("PassengerName", "PlayerName"): return TAG_BP_REWARD_GROUP
             if nm == "Scout2": return TAG_BP_SCOUT2
             if nm == "Scout3": return TAG_BP_SCOUT3
             if nm == "Scout4": return TAG_BP_SCOUT4

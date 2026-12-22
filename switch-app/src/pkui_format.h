@@ -26,6 +26,8 @@ enum NodeFlag : uint32_t {
     kFlagPreserveAspect = 1u << 1,
     kFlagWordWrap       = 1u << 2,
     kFlagSdfCutout      = 1u << 3, // Scouts/UI SDF-cutout sprite (UI_Blur*, UI_Banner)
+    kFlagMaskWrite      = 1u << 4, // Unity Mask component: writes 1 to stencil buffer
+    kFlagMaskTest       = 1u << 5, // Descendant of Unity Mask: clips to stencil == 1
 };
 
 enum NodeTag : uint32_t {

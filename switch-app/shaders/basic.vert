@@ -32,7 +32,10 @@ void main()
     vec4 worldPos = uModel * vec4(inPos, 1.0);
     gl_Position = uViewProj * worldPos;
     outWorldPos = worldPos.xyz;
-    outWorldNormal = normalize(mat3(uModel) * inNormal);
+    mat3 m3 = mat3(uModel);
+    float det = determinant(m3);
+    mat3 nMat = (abs(det) > 1e-6) ? transpose(inverse(m3)) : m3;
+    outWorldNormal = normalize(nMat * inNormal);
     outUV = inUV * uUvScale.xy;
     outLightPos = uLightViewProj * worldPos;
 }

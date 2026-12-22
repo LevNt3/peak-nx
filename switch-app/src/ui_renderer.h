@@ -28,6 +28,7 @@ struct UiBatch {
     DkResHandle tex;
     uint32_t firstVert;
     uint32_t vertCount;
+    uint8_t stencilMode; // 0 = none, 1 = write mask (ref=1), 2 = test stencil == 1
 };
 
 struct UiPageRenderState {
@@ -62,10 +63,12 @@ struct UiRenderer {
 
     std::vector<UiVertex> verts;
     std::vector<UiBatch> batches;
+    uint8_t curStencilMode = 0;
 
     void begin() {
         verts.clear();
         batches.clear();
+        curStencilMode = 0;
     }
 
     const char* getNodeStr(uint32_t off) const {
@@ -86,10 +89,10 @@ struct UiRenderer {
         verts.push_back({x0, y0, u0, v0, r, g, b, a, mode});
         verts.push_back({x2, y2, u1, v1, r, g, b, a, mode});
         verts.push_back({x3, y3, u0, v1, r, g, b, a, mode});
-        if (!batches.empty() && batches.back().tex == tex) {
+        if (!batches.empty() && batches.back().tex == tex && batches.back().stencilMode == curStencilMode) {
             batches.back().vertCount += 6;
         } else {
-            batches.push_back({tex, first, 6});
+            batches.push_back({tex, first, 6, curStencilMode});
         }
     }
 
@@ -301,25 +304,31 @@ struct UiRenderer {
                 bool isSel = (n.group_id == st.selectedGroup);
                 bool isDis = ((st.disabledGroupMask & (1u << n.group_id)) != 0);
                 if (isDis && n.kind == pkui::kKindImage) {
-                    r *= 0.68f; g *= 0.68f; b *= 0.68f;
+                    r *= 0.55f; g *= 0.55f; b *= 0.55f; a *= 0.70f;
                 }
                 if (isSel) {
-                    // Subtle Unity hover scale pop (+5% around node center) + warm highlight
-                    float cx = o[0] + (ax[0] + ay[0]) * 0.5f;
-                    float cy = o[1] + (ax[1] + ay[1]) * 0.5f;
-                    ax[0] *= 1.055f; ax[1] *= 1.055f;
-                    ay[0] *= 1.055f; ay[1] *= 1.055f;
-                    o[0] = cx - (ax[0] + ay[0]) * 0.5f;
-                    o[1] = cy - (ax[1] + ay[1]) * 0.5f;
+                    // Avoid per-child center scaling on compound BoardingPass START button so children stay aligned
+                    if (n.group_id != pkui::kGroupBpStart) {
+                        float cx = o[0] + (ax[0] + ay[0]) * 0.5f;
+                        float cy = o[1] + (ax[1] + ay[1]) * 0.5f;
+                        ax[0] *= 1.055f; ax[1] *= 1.055f;
+                        ay[0] *= 1.055f; ay[1] *= 1.055f;
+                        o[0] = cx - (ax[0] + ay[0]) * 0.5f;
+                        o[1] = cy - (ax[1] + ay[1]) * 0.5f;
+                    }
                     if (n.kind == pkui::kKindImage && (r + g + b) > 0.25f) {
-                        r = std::min(1.0f, r * 1.18f);
-                        g = std::min(1.0f, g * 1.18f);
-                        b = std::min(1.0f, b * 1.12f);
+                        r = std::min(1.0f, r * 1.16f);
+                        g = std::min(1.0f, g * 1.16f);
+                        b = std::min(1.0f, b * 1.10f);
                     }
                 }
             }
 
             if (a <= 0.003f) continue;
+
+            if (n.flags & pkui::kFlagMaskWrite)      curStencilMode = 1;
+            else if (n.flags & pkui::kFlagMaskTest)  curStencilMode = 2;
+            else                                     curStencilMode = 0;
 
             if (n.kind == pkui::kKindImage) {
                 if ((n.flags & pkui::kFlagPreserveAspect) && n.sprite_id >= 0 && static_cast<size_t>(n.sprite_id) < sprites.size()) {
@@ -368,6 +377,7 @@ struct UiRenderer {
                                   o, ax, ay, r, g, b, a);
             }
         }
+        curStencilMode = 0;
     }
 };
 
