@@ -6,3 +6,5 @@ obj/
 scratch/
 .venv/
 switch-app/build/
+__pycache__/
+*.pyc
