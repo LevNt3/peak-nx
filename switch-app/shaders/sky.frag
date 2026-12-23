@@ -10,6 +10,11 @@ layout (std140, binding = 0) uniform FrameUBO {
     vec4 uCamRight; // xyz = right, w = tanHalfFov * aspect
     vec4 uCamUp;    // xyz = up, w = tanHalfFov
     vec4 uCamFwd;   // xyz = fwd, w = fogStart
+    vec4 uSkyTop;   // rgb = sRGB top sky, w = fogMul
+    vec4 uSkyMid;   // rgb = sRGB mid sky, w = unused
+    vec4 uSkyHor;   // rgb = sRGB horizon sky, w = unused
+    vec4 uSunCol;   // rgb = linear sun color, w = unused
+    vec4 uAmbSky;   // rgb = linear sky ambient, w = unused
 };
 
 layout (location = 0) out vec4 outColor;
@@ -56,10 +61,10 @@ void main()
     vec3 sun = normalize(uSunDir.xyz);
     float t = uSunDir.w;
 
-    // PEAK BaseProfile (9 AM Shore) 3-stop mint-aqua sky gradient (matches basic.frag evalSkyLinear 1:1!)
-    vec3 horizonLin = srgbToLinear(vec3(0.86, 0.95, 0.91)) * 1.48;
-    vec3 midLin     = srgbToLinear(vec3(0.64, 0.89, 0.87)) * 1.42;
-    vec3 zenithLin  = srgbToLinear(vec3(0.40, 0.78, 0.80)) * 1.38;
+    // Dynamic PEAK Biome & Day/Night 3-stop sky gradient (matches basic.frag evalSkyLinear 1:1!)
+    vec3 horizonLin = srgbToLinear(uSkyHor.rgb) * 1.48;
+    vec3 midLin     = srgbToLinear(uSkyMid.rgb) * 1.42;
+    vec3 zenithLin  = srgbToLinear(uSkyTop.rgb) * 1.38;
 
     float h = clamp(dir.y, 0.0, 1.0);
     vec3 sky = mix(horizonLin, midLin, smoothstep(0.0, 0.30, h));
@@ -70,15 +75,16 @@ void main()
         vec2 cuv = dir.xz / (dir.y + 0.32) * 0.75 + vec2(t * 0.004, t * 0.002);
         float c = fbm(cuv);
         float cloudMask = smoothstep(0.55, 0.72, c) * smoothstep(0.03, 0.18, dir.y) * smoothstep(0.75, 0.25, dir.y);
-        vec3 cloudCol = srgbToLinear(vec3(0.96, 0.99, 0.97)) * 1.65;
+        vec3 cloudCol = mix(horizonLin, srgbToLinear(vec3(0.96, 0.99, 0.97)) * 1.65, 0.65);
         sky = mix(sky, cloudCol, cloudMask * 0.34);
     }
 
     // Warm golden sun scatter + glowing sun disc
     float sunDot = max(dot(dir, sun), 0.0);
-    sky += vec3(1.0, 0.95, 0.80) * (pow(sunDot, 7.0) * 0.24 + pow(sunDot, 64.0) * 0.40);
+    vec3 sunTint = uSunCol.rgb * 0.65;
+    sky += sunTint * (pow(sunDot, 7.0) * 0.24 + pow(sunDot, 64.0) * 0.40);
     float disc = smoothstep(0.9986, 0.9994, sunDot);
-    sky = mix(sky, vec3(1.8, 1.75, 1.5), disc);
+    sky = mix(sky, sunTint * 1.85, disc);
 
     // Horizon mist band so distant terrain fog blends 100% invisibly into the sky
     float horFade = smoothstep(0.16, -0.02, dir.y);

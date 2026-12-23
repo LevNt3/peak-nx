@@ -15,10 +15,13 @@
 
 #include "pksc_format.h"
 #include "pkui_format.h"
+#include "pkwo_format.h"
 #include "math3d.h"
 #include "settings.h"
 #include "ui_renderer.h"
 #include "collision.h"
+#include "audio.h"
+#include "gameplay.h"
 
 namespace {
 
@@ -38,9 +41,11 @@ constexpr uint64_t kMaxImageVramBytes = 1536ULL * 1024ULL * 1024ULL;
 constexpr const char* kBaseDir = "sdmc:/switch/peak-nx";
 constexpr const char* kPerfLogPath = "sdmc:/switch/peak-nx/perf.log";
 constexpr const char* kUiPackPath = "sdmc:/switch/peak-nx/ui.pkui";
+constexpr const char* kAudioPackPath = "sdmc:/switch/peak-nx/audio.pkau";
 constexpr const char* kTitleScenePath = "sdmc:/switch/peak-nx/title.pkscn";
 constexpr const char* kAirportScenePath = "sdmc:/switch/peak-nx/airport.pkscn";
 constexpr const char* kLevel0ScenePath = "sdmc:/switch/peak-nx/level0.pkscn";
+constexpr const char* kLevel0WorldPath = "sdmc:/switch/peak-nx/level0.pkwo";
 
 // Canonical Unity coordinates from PEAK level1 (Title) and level3 (Airport)
 // Backed out slightly to frame the whole crashed BINGBONG plane, ocean left, palms & cliff right
@@ -57,8 +62,13 @@ struct alignas(16) FrameUBO {
     float camRight[4]; // xyz = right, w = tanHalfFov * aspect
     float camUp[4];    // xyz = up, w = tanHalfFov
     float camFwd[4];   // xyz = fwd, w = fogStart
+    float skyTop[4];   // rgb = sRGB top sky, w = fogMul
+    float skyMid[4];   // rgb = sRGB mid sky
+    float skyHor[4];   // rgb = sRGB horizon sky
+    float sunCol[4];   // rgb = linear sun color
+    float ambSky[4];   // rgb = linear sky ambient
 };
-static_assert(sizeof(FrameUBO) <= DK_UNIFORM_BUF_ALIGNMENT);
+static_assert(sizeof(FrameUBO) <= 2 * DK_UNIFORM_BUF_ALIGNMENT);
 
 struct alignas(16) DrawUBO {
     float model[16];
@@ -84,6 +94,7 @@ enum class Overlay {
     OfflineModal,
     BoardingPass,
     Pause,
+    SummitVictory,
 };
 
 enum class SceneKind {
@@ -229,6 +240,14 @@ struct App {
     UserSettings settings;
     SceneData scene;
     PlayerState player;
+    audio::AudioEngine audio;
+    game::WorldData world;
+    game::SurvivalState survival;
+    bool pretitleSfxPlayed = false;
+    bool noStaminaPlayed = false;
+    bool wasGrounded = true;
+    float preLandVelY = 0.0f;
+    bool prevPassOutActive = false;
 
     AppState state = AppState::Pretitle;
     Overlay overlay = Overlay::None;
@@ -800,6 +819,25 @@ void startSceneTransition(App& app, SceneKind target, AppState nextState, const 
     app.state = AppState::Loading;
 }
 
+void syncSceneAudio(App& app) {
+    if (app.scene.kind == SceneKind::Title) {
+        app.audio.setMusic(audio::kMusicTitle, 0.52f);
+        app.audio.setAmbience(audio::kAmbBeach, 0.34f);
+    } else if (app.scene.kind == SceneKind::Airport) {
+        app.audio.setMusic(audio::kMusicAirport, 0.48f);
+        app.audio.setAmbience(-1);
+    } else if (app.scene.kind == SceneKind::Level0) {
+        int b = app.survival.currentBiome;
+        if (b >= 0 && b < static_cast<int>(app.world.biomes.size())) {
+            app.audio.setMusic(static_cast<int32_t>(app.world.biomes[b].music_clip), 0.42f);
+            app.audio.setAmbience(static_cast<int32_t>(app.world.biomes[b].amb_clip), 0.36f);
+        } else {
+            app.audio.setMusic(audio::kMusicShore, 0.42f);
+            app.audio.setAmbience(audio::kAmbBeach, 0.36f);
+        }
+    }
+}
+
 void executePendingSceneLoad(App& app) {
     bool ok = false;
     if (app.pendingScene == SceneKind::Title) {
@@ -811,10 +849,16 @@ void executePendingSceneLoad(App& app) {
     } else if (app.pendingScene == SceneKind::Level0) {
         ok = loadPkscScene(app, kLevel0ScenePath, "level0", SceneKind::Level0, true);
         if (!ok) app.missingAssetWarning = "MISSING sdmc:/switch/peak-nx/level0.pkscn";
+        app.world.load(kLevel0WorldPath);
+        app.survival.resetForRun(app.player.currentAscent, app.player.feetPos);
+        app.prevPassOutActive = false;
+        app.wasGrounded = true;
+        app.preLandVelY = 0.0f;
     }
     app.pendingScene = SceneKind::None;
     app.state = app.pendingNextState;
     app.stateTime = 0.0f;
+    syncSceneAudio(app);
 }
 
 bool initGraphics(App& app) {
@@ -937,7 +981,7 @@ bool initGraphics(App& app) {
         if (!app.dynCmd[i] || !app.dynCmdMem[i] || !app.uiVtxMem[i]) return false;
     }
 
-    dkMemBlockMakerDefaults(&mb, app.device, DK_MEMBLOCK_ALIGNMENT);
+    dkMemBlockMakerDefaults(&mb, app.device, 3 * DK_UNIFORM_BUF_ALIGNMENT);
     mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_ZeroFillInit;
     app.uboMem = dkMemBlockCreate(&mb);
     if (!app.uboMem) return false;
@@ -1020,6 +1064,142 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
             if (kDown & HidNpadButton_A) {
                 app.boardingAscent = std::clamp(p.currentAscent, -1, 7);
                 app.overlay = Overlay::BoardingPass;
+                app.audio.playSfx(audio::kSfxBoardingOpen, 0.9f);
+                return;
+            }
+        }
+    }
+
+    const bool isLevel0 = (app.scene.kind == SceneKind::Level0);
+
+    // Level_0 survival tick, hotbar, interactables, pass-out, & summit win!
+    if (isLevel0) {
+        bool passedOutNow = false;
+        bool biomeChanged = app.survival.update(dt, p.feetPos, app.world, p.stamina, passedOutNow);
+        if (biomeChanged) {
+            syncSceneAudio(app);
+            app.audio.playSfx(audio::kSfxBoardingOpen, 0.55f, 1.15f);
+        }
+        if (passedOutNow) {
+            p.climbing = false;
+            app.audio.playSfx(audio::kSfxNoStamina, 0.95f, 0.85f);
+            app.prevPassOutActive = true;
+        }
+        if (app.prevPassOutActive && app.survival.passOutTimer <= 0.0f) {
+            app.prevPassOutActive = false;
+            p.feetPos = app.survival.checkpointPos;
+            p.vel = {0.0f, 0.0f, 0.0f};
+            p.climbing = false;
+            app.survival.completePassOutRespawn(p.stamina);
+            app.audio.playSfx(audio::kSfxHeal, 0.75f);
+        }
+        if (app.survival.summitReached && app.overlay == Overlay::None) {
+            if (p.currentAscent >= app.settings.maxUnlockedAscent && app.settings.maxUnlockedAscent < 7) {
+                app.settings.maxUnlockedAscent = std::min(7, p.currentAscent + 1);
+                app.settings.save();
+            }
+            app.audio.playSfx(audio::kSfxSummitWin, 0.95f);
+            app.overlay = Overlay::SummitVictory;
+            return;
+        }
+        if (app.survival.passOutTimer > 0.0f) {
+            return;
+        }
+
+        // Hotbar cycling (D-Pad Left/Right), Use (Y), Drop (X)
+        if (kDown & HidNpadButton_Left) {
+            app.survival.activeSlot = (app.survival.activeSlot + 2) % 3;
+            app.audio.playSfx(audio::kSfxItemEquip, 0.65f, 0.95f);
+        } else if (kDown & HidNpadButton_Right) {
+            app.survival.activeSlot = (app.survival.activeSlot + 1) % 3;
+            app.audio.playSfx(audio::kSfxItemEquip, 0.65f, 1.05f);
+        }
+        if (kDown & HidNpadButton_X) {
+            if (app.survival.dropActiveItem() != game::ItemId::None) {
+                app.audio.playSfx(audio::kSfxUiHover, 0.7f, 0.85f);
+            }
+        }
+        if (kDown & HidNpadButton_Y) {
+            auto ur = app.survival.useActiveItem(p.climbing, p.stamina);
+            switch (ur) {
+                case game::SurvivalState::UseResult::AteFood:
+                    app.audio.playSfx(audio::kSfxEat, 0.85f);
+                    app.audio.playSfx(audio::kSfxEatGood, 0.65f);
+                    break;
+                case game::SurvivalState::UseResult::DrankEnergy:
+                    app.audio.playSfx(audio::kSfxDrink, 0.90f);
+                    break;
+                case game::SurvivalState::UseResult::HealedInjury:
+                    app.audio.playSfx(audio::kSfxHeal, 0.90f);
+                    break;
+                case game::SurvivalState::UseResult::PlacedPiton:
+                    app.audio.playSfx(audio::kSfxPiton, 0.90f);
+                    break;
+                case game::SurvivalState::UseResult::ToggledLantern:
+                    app.audio.playSfx(audio::kSfxUiClick, 0.75f);
+                    break;
+                case game::SurvivalState::UseResult::FiredFlare:
+                    app.audio.playSfx(audio::kSfxFlareOn, 0.95f);
+                    break;
+                case game::SurvivalState::UseResult::SummitFlareWin:
+                    app.audio.playSfx(audio::kSfxFlareOn, 0.95f);
+                    app.audio.playSfx(audio::kSfxSummitWin, 0.95f);
+                    if (p.currentAscent >= app.settings.maxUnlockedAscent && app.settings.maxUnlockedAscent < 7) {
+                        app.settings.maxUnlockedAscent = std::min(7, p.currentAscent + 1);
+                        app.settings.save();
+                    }
+                    app.overlay = Overlay::SummitVictory;
+                    return;
+                default: break;
+            }
+        }
+
+        // Context interact [A]: Campfire / Luggage / Summit
+        if (kDown & HidNpadButton_A) {
+            if (app.survival.nearCampfireIdx >= 0) {
+                auto& cf = app.world.campfires[app.survival.nearCampfireIdx];
+                if (!cf.lit) {
+                    cf.lit = true;
+                    app.survival.campfiresLit++;
+                    app.survival.checkpointPos = {cf.pos.x, cf.pos.y + 1.2f, cf.pos.z};
+                    app.survival.injury = std::max(0.0f, app.survival.injury - 0.20f);
+                    app.survival.cold = 0.0f;
+                    app.survival.extraStamina = std::clamp(app.survival.extraStamina + 0.25f, 0.0f, 1.0f);
+                    p.stamina = app.survival.maxStamina();
+                    app.survival.showToast("CAMPFIRE LIT! CHECKPOINT SAVED (+MORALE)", 3.0f);
+                    app.audio.playSfx(audio::kSfxCampfireIgnite, 0.95f);
+                } else if (app.survival.slots[app.survival.activeSlot] == game::ItemId::Marshmallow) {
+                    app.survival.slots[app.survival.activeSlot] = game::ItemId::CookedMarshmallow;
+                    app.survival.showToast("ROASTED MARSHMALLOW!", 2.2f);
+                    app.audio.playSfx(audio::kSfxCampfireIgnite, 0.7f, 1.25f);
+                } else {
+                    app.survival.cold = 0.0f;
+                    app.survival.showToast("WARMING BY THE CAMPFIRE", 1.8f);
+                    app.audio.playSfx(audio::kSfxHeal, 0.55f);
+                }
+                return;
+            } else if (app.survival.nearLuggageIdx >= 0) {
+                auto& lug = app.world.luggage[app.survival.nearLuggageIdx];
+                game::ItemId loot = game::SurvivalState::rollLuggageLoot(lug.kind, lug.seed);
+                if (app.survival.addItem(loot)) {
+                    lug.opened = true;
+                    app.survival.luggageOpened++;
+                    app.survival.showToast(std::string("FOUND ") + game::getItemDef(loot).name + "!", 2.4f);
+                    app.audio.playSfx(audio::kSfxLuggageOpen, 0.90f);
+                } else {
+                    app.survival.showToast("INVENTORY FULL! PRESS [X] TO DROP AN ITEM", 2.2f);
+                    app.audio.playSfx(audio::kSfxUiHover, 0.8f, 0.75f);
+                }
+                return;
+            } else if (app.survival.nearSummit) {
+                app.survival.summitReached = true;
+                if (p.currentAscent >= app.settings.maxUnlockedAscent && app.settings.maxUnlockedAscent < 7) {
+                    app.settings.maxUnlockedAscent = std::min(7, p.currentAscent + 1);
+                    app.settings.save();
+                }
+                app.audio.playSfx(audio::kSfxFlareOn, 0.95f);
+                app.audio.playSfx(audio::kSfxSummitWin, 0.95f);
+                app.overlay = Overlay::SummitVictory;
                 return;
             }
         }
@@ -1037,10 +1217,13 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
     constexpr float kHeight = 1.75f;
     const bool climbHeld = (kHeld & (HidNpadButton_ZR | HidNpadButton_R)) != 0;
     const bool sprintHeld = (kHeld & (HidNpadButton_L | HidNpadButton_StickL)) != 0;
-    const bool jumpPressed = (kDown & HidNpadButton_B) || (!p.nearKiosk && (kDown & HidNpadButton_A));
+    const bool hasInteract = p.nearKiosk || (isLevel0 && (app.survival.nearCampfireIdx >= 0 || app.survival.nearLuggageIdx >= 0 || app.survival.nearSummit));
+    const bool jumpPressed = (kDown & HidNpadButton_B) || (!hasInteract && (kDown & HidNpadButton_A));
+    const float maxStam = isLevel0 ? app.survival.maxStamina() : 1.0f;
+    const float speedBoost = (isLevel0 && app.survival.energyBoostTimer > 0.0f) ? 1.28f : 1.0f;
     p.sinceClimbJump += dt;
 
-    if (!p.climbing && p.stamina > 0.04f) {
+    if (!p.climbing && (p.stamina + (isLevel0 ? app.survival.extraStamina : 0.0f)) > 0.04f) {
         bool wantClimb = climbHeld || (app.settings.jumpToClimb && jumpPressed && !p.grounded && p.sinceGrounded > 0.1f);
         if (wantClimb) {
             m3d::Vec3 chest = {p.feetPos.x, p.feetPos.y + 1.1f, p.feetPos.z};
@@ -1051,6 +1234,8 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
                 p.climbNormal = hit.normal;
                 p.vel = {0.0f, 0.0f, 0.0f};
                 p.outOfStamTimer = 0.0f;
+                app.noStaminaPlayed = false;
+                app.audio.playSfx(audio::kSfxClimbGrab, 0.75f);
             }
         }
     }
@@ -1064,6 +1249,7 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
             if (!ledge.hit) {
                 p.climbing = false;
                 p.vel = {intoWall.x * 3.5f, 5.5f, intoWall.z * 3.5f};
+                app.audio.playSfx(audio::kSfxJump, 0.65f, 1.1f);
             }
         } else {
             p.climbNormal = hit.normal;
@@ -1073,22 +1259,32 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
         }
 
         if (p.climbing) {
+            const bool anchored = isLevel0 && app.survival.pitonRestTimer > 0.0f;
             m3d::Vec3 wallRight = m3d::normalize(m3d::cross({0.0f, 1.0f, 0.0f}, p.climbNormal));
             m3d::Vec3 wallUp = m3d::normalize(m3d::cross(p.climbNormal, wallRight));
             float inMag = std::min(1.0f, std::sqrt(lx * lx + ly * ly));
-            p.feetPos = p.feetPos + (wallUp * ly + wallRight * (-lx)) * (3.2f * dt);
+            if (!anchored) {
+                p.feetPos = p.feetPos + (wallUp * ly + wallRight * (-lx)) * (3.2f * speedBoost * dt);
+                float angleDeg = std::acos(std::clamp(p.climbNormal.y, -1.0f, 1.0f)) * 57.29578f;
+                float angleT = std::clamp((angleDeg - 40.0f) / 20.0f, 0.0f, 1.0f);
+                float drain = std::clamp(0.18f * inMag, 0.022f, 0.18f) * (0.25f + 0.75f * angleT);
+                if (isLevel0) app.survival.consumeStamina(p.stamina, drain * dt);
+                else p.stamina = std::max(0.0f, p.stamina - drain * dt);
+            }
 
-            float angleDeg = std::acos(std::clamp(p.climbNormal.y, -1.0f, 1.0f)) * 57.29578f;
-            float angleT = std::clamp((angleDeg - 40.0f) / 20.0f, 0.0f, 1.0f);
-            float drain = std::clamp(0.18f * inMag, 0.022f, 0.18f) * (0.25f + 0.75f * angleT);
-            p.stamina = std::max(0.0f, p.stamina - drain * dt);
-
-            if ((kDown & HidNpadButton_L) && p.sinceClimbJump > 0.7f && p.stamina > 0.15f && ly > 0.1f) {
-                p.stamina = std::max(0.0f, p.stamina - 0.16f);
+            float availStam = p.stamina + (isLevel0 ? app.survival.extraStamina : 0.0f);
+            if (!anchored && (kDown & HidNpadButton_L) && p.sinceClimbJump > 0.7f && availStam > 0.15f && ly > 0.1f) {
+                if (isLevel0) app.survival.consumeStamina(p.stamina, 0.16f);
+                else p.stamina = std::max(0.0f, p.stamina - 0.16f);
                 p.sinceClimbJump = 0.0f;
                 p.feetPos = p.feetPos + wallUp * 1.4f;
+                app.audio.playSfx(audio::kSfxClimbLunge, 0.85f);
             }
-            if (p.stamina <= 0.001f) {
+            if (!anchored && availStam <= 0.001f) {
+                if (!app.noStaminaPlayed) {
+                    app.noStaminaPlayed = true;
+                    app.audio.playSfx(audio::kSfxNoStamina, 0.80f);
+                }
                 p.outOfStamTimer += dt;
                 p.feetPos.y -= 1.2f * dt;
                 if (p.outOfStamTimer > 0.65f) {
@@ -1096,18 +1292,25 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
                     p.vel = p.climbNormal * 2.0f;
                 }
             }
-            if (!climbHeld && !app.settings.jumpToClimb) p.climbing = false;
+            if (!anchored && !climbHeld && !app.settings.jumpToClimb) p.climbing = false;
             else if (kDown & HidNpadButton_B) {
                 p.climbing = false;
+                if (isLevel0) app.survival.pitonRestTimer = 0.0f;
                 p.vel = p.climbNormal * 4.2f + m3d::Vec3{0.0f, 7.2f, 0.0f};
+                app.audio.playSfx(audio::kSfxJump, 0.75f);
             }
         }
     } else {
         float inMag = std::min(1.0f, std::sqrt(lx * lx + ly * ly));
-        bool sprinting = sprintHeld && inMag > 0.15f && p.stamina > 0.02f;
-        float speed = sprinting ? 9.6f : 6.0f;
-        if (sprinting) p.stamina = std::max(0.0f, p.stamina - 0.065f * dt);
-        else if (p.grounded) p.stamina = std::min(1.0f, p.stamina + 0.32f * dt);
+        float availStam = p.stamina + (isLevel0 ? app.survival.extraStamina : 0.0f);
+        bool sprinting = sprintHeld && inMag > 0.15f && availStam > 0.02f;
+        float speed = (sprinting ? 9.6f : 6.0f) * speedBoost;
+        if (sprinting) {
+            if (isLevel0) app.survival.consumeStamina(p.stamina, 0.065f * dt);
+            else p.stamina = std::max(0.0f, p.stamina - 0.065f * dt);
+        } else if (p.grounded) {
+            p.stamina = std::min(maxStam, p.stamina + 0.32f * dt);
+        }
 
         m3d::Vec3 wish = (flatForward * ly + flatRight * lx) * speed;
         float accel = p.grounded ? 14.0f : 4.5f;
@@ -1117,28 +1320,75 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
         if (jumpPressed && p.grounded) {
             p.vel.y = 8.4f;
             p.grounded = false;
-            if (sprinting) p.stamina = std::max(0.0f, p.stamina - 0.05f);
+            app.audio.playSfx(audio::kSfxJump, 0.72f);
+            if (sprinting) {
+                if (isLevel0) app.survival.consumeStamina(p.stamina, 0.05f);
+                else p.stamina = std::max(0.0f, p.stamina - 0.05f);
+            }
         }
 
         p.vel.y = std::max(-26.0f, p.vel.y - 22.0f * dt);
         p.feetPos = p.feetPos + p.vel * dt;
+
+        // Grounded footstep rhythm SFX
+        if (p.grounded && inMag > 0.2f) {
+            float horizSpeed = std::sqrt(p.vel.x * p.vel.x + p.vel.z * p.vel.z);
+            app.survival.stepAccum += horizSpeed * dt;
+            if (app.survival.stepAccum >= 2.35f) {
+                app.survival.stepAccum = 0.0f;
+                static int stepToggle = 0;
+                stepToggle ^= 1;
+                float pitch = 0.94f + stepToggle * 0.12f;
+                if (app.scene.kind == SceneKind::Airport) {
+                    app.audio.playSfx(audio::kSfxStepFloor, 0.48f, pitch);
+                } else if (p.feetPos.y < 35.0f) {
+                    app.audio.playSfx(stepToggle ? audio::kSfxStepSand1 : audio::kSfxStepSand2, 0.55f, pitch);
+                } else {
+                    app.audio.playSfx(stepToggle ? audio::kSfxStepStone1 : audio::kSfxStepStone2, 0.45f, pitch);
+                }
+            }
+        }
+    }
+
+    if (!p.grounded && !p.climbing) {
+        app.preLandVelY = std::min(app.preLandVelY, p.vel.y);
     }
 
     auto res = app.scene.collider.resolvePlayer(p.feetPos, kRadius, kHeight);
     p.feetPos = res.pos;
     if (!p.climbing) {
         if (res.grounded) {
+            if (!app.wasGrounded && isLevel0) {
+                float dmg = app.survival.applyFallDamage(p.sinceGrounded, -app.preLandVelY);
+                if (dmg > 0.0f) {
+                    app.audio.playSfx(audio::kSfxFallHurt, 0.90f);
+                } else if (p.sinceGrounded > 0.45f) {
+                    app.audio.playSfx(audio::kSfxStepStone1, 0.55f, 0.85f);
+                }
+            }
             p.grounded = true;
+            app.wasGrounded = true;
             p.sinceGrounded = 0.0f;
+            app.preLandVelY = 0.0f;
             if (p.vel.y < 0.0f) p.vel.y = 0.0f;
         } else {
             p.grounded = false;
+            app.wasGrounded = false;
             p.sinceGrounded += dt;
         }
+    } else {
+        app.wasGrounded = true;
+        p.sinceGrounded = 0.0f;
+        app.preLandVelY = 0.0f;
     }
 
     if (p.feetPos.y < app.scene.sceneMinY - 25.0f) {
-        setupPlayerForScene(app, app.scene.kind);
+        if (isLevel0 && app.survival.hasCheckpoint) {
+            p.feetPos = app.survival.checkpointPos;
+            p.vel = {0.0f, 0.0f, 0.0f};
+        } else {
+            setupPlayerForScene(app, app.scene.kind);
+        }
     }
 }
 
@@ -1215,40 +1465,160 @@ void buildUI(App& app) {
         // Render PEAK's real Unity MainPage (51 real nodes: Logo, tilted UI_Blur_Arrow signs, NextLevelUI, DevMessage, studio logos)
         u.renderUnityPage(pkui::kPageTitleMain, st);
     } else if (app.state == AppState::Playing) {
-        // Minimal reticle + PEAK-styled Stamina bar & Kiosk prompt using real UI_Blur + DarumaDropOne SDF
-        if (app.overlay == Overlay::None) {
-            float sz = app.player.nearKiosk ? 8.0f : 4.0f;
-            u.drawRect(640 - sz * 0.5f, 360 - sz * 0.5f, sz, sz, 1.0f, app.player.nearKiosk ? 0.9f : 1.0f, app.player.nearKiosk ? 0.4f : 1.0f, 0.85f);
+        const bool isLevel0 = (app.scene.kind == SceneKind::Level0);
+
+        // Hurt flash & pass-out fade overlays
+        if (isLevel0 && app.survival.hurtFlashTimer > 0.0f) {
+            float ha = std::min(1.0f, app.survival.hurtFlashTimer / 0.45f) * 0.34f;
+            u.drawRect(0, 0, 1280, 720, 0.85f, 0.12f, 0.10f, ha);
         }
-        if (app.overlay == Overlay::None && app.player.nearKiosk) {
-            drawBlurPanel(app, 445, 520, 390, 48, 0.78f, 0.64f, 0.48f, 0.96f);
-            u.drawTextSimple(445, 524, 390, 40, 24.0f, 2, "[A] GATE KIOSK - BOARD FLIGHT", 0.36f, 0.27f, 0.25f, 1.0f);
-        } else if (app.overlay == Overlay::None && app.scene.kind == SceneKind::Airport) {
-            m3d::Vec3 d = kAirportKioskPos - app.player.feetPos;
-            char kbuf[48];
-            std::snprintf(kbuf, sizeof(kbuf), "GATE KIOSK: %.0fm", std::sqrt(d.x * d.x + d.z * d.z));
-            drawBlurPanel(app, 20, 18, 195, 36, 0.12f, 0.14f, 0.18f, 0.72f);
-            u.drawTextSimple(20, 21, 195, 30, 18.0f, 2, kbuf, 0.96f, 0.90f, 0.58f, 1.0f);
+        if (isLevel0 && app.survival.passOutTimer > 0.0f) {
+            float pa = std::clamp(1.0f - std::fabs(app.survival.passOutTimer - 1.3f) / 1.3f, 0.0f, 1.0f);
+            u.drawRect(0, 0, 1280, 720, 0.02f, 0.02f, 0.04f, pa * 0.92f);
         }
 
-        // Stamina bar bottom-left (PEAK green/yellow/red pill using real UI_Blur sprite)
-        float bx = 34, by = 646, bw = 280, bh = 26;
-        drawBlurPanel(app, bx - 4, by - 4, bw + 8, bh + 8, 0.10f, 0.10f, 0.12f, 0.78f);
-        float fillW = std::max(0.0f, bw * std::clamp(app.player.stamina, 0.0f, 1.0f));
-        float sr = (app.player.stamina < 0.25f) ? 0.94f : (app.player.stamina < 0.55f ? 0.95f : 0.35f);
-        float sg = (app.player.stamina < 0.25f) ? 0.26f : (app.player.stamina < 0.55f ? 0.80f : 0.88f);
-        float sb = (app.player.stamina < 0.25f) ? 0.22f : 0.32f;
+        // Reticle (expands & warms when aiming near an interactable)
+        if (app.overlay == Overlay::None) {
+            bool nearAct = app.player.nearKiosk || (isLevel0 && (app.survival.nearLuggageIdx >= 0 || app.survival.nearCampfireIdx >= 0 || app.survival.nearSummit));
+            float sz = nearAct ? 8.0f : 4.0f;
+            u.drawRect(640 - sz * 0.5f, 360 - sz * 0.5f, sz, sz, 1.0f, nearAct ? 0.92f : 1.0f, nearAct ? 0.42f : 1.0f, 0.88f);
+        }
+
+        // Context interact prompt (Gate Kiosk / Campfire / Luggage / Summit)
+        if (app.overlay == Overlay::None) {
+            const char* prompt = nullptr;
+            if (app.player.nearKiosk) {
+                prompt = "[A] GATE KIOSK - BOARD FLIGHT";
+            } else if (isLevel0 && app.survival.nearCampfireIdx >= 0) {
+                const auto& cf = app.world.campfires[app.survival.nearCampfireIdx];
+                if (!cf.lit) prompt = "[A] LIGHT CAMPFIRE (CHECKPOINT)";
+                else if (app.survival.slots[app.survival.activeSlot] == game::ItemId::Marshmallow) prompt = "[A] ROAST MARSHMALLOW";
+                else prompt = "[A] WARM UP BY CAMPFIRE";
+            } else if (isLevel0 && app.survival.nearLuggageIdx >= 0) {
+                prompt = "[A] OPEN LUGGAGE";
+            } else if (isLevel0 && app.survival.nearSummit) {
+                prompt = "[A] SIGNAL RESCUE - CLAIM PEAK!";
+            }
+            if (prompt) {
+                drawBlurPanel(app, 425, 514, 430, 46, 0.80f, 0.66f, 0.50f, 0.96f);
+                u.drawTextSimple(425, 518, 430, 38, 22.0f, 2, prompt, 0.30f, 0.22f, 0.18f, 1.0f);
+            } else if (app.scene.kind == SceneKind::Airport) {
+                m3d::Vec3 d = kAirportKioskPos - app.player.feetPos;
+                char kbuf[48];
+                std::snprintf(kbuf, sizeof(kbuf), "GATE KIOSK: %.0fm", std::sqrt(d.x * d.x + d.z * d.z));
+                drawBlurPanel(app, 20, 18, 195, 36, 0.12f, 0.14f, 0.18f, 0.72f);
+                u.drawTextSimple(20, 21, 195, 30, 18.0f, 2, kbuf, 0.96f, 0.90f, 0.58f, 1.0f);
+            }
+
+            // Toast notification banner
+            if (isLevel0 && app.survival.toastTimer > 0.0f && !app.survival.toastText.empty()) {
+                float ta = std::min(1.0f, app.survival.toastTimer / 0.45f);
+                drawBlurPanel(app, 360, 460, 560, 38, 0.10f, 0.12f, 0.16f, 0.82f * ta);
+                u.drawTextSimple(360, 464, 560, 30, 19.0f, 2, app.survival.toastText.c_str(), 0.98f, 0.95f, 0.82f, ta);
+            }
+
+            // PEAK Biome Entry Banner (top-center)
+            if (isLevel0 && app.survival.biomeBannerTimer > 0.0f && !app.survival.biomeBanner.empty()) {
+                float ba = std::min(1.0f, app.survival.biomeBannerTimer / 0.6f);
+                u.drawTextSimple(0, 82, 1280, 52, 42.0f, 2, app.survival.biomeBanner.c_str(), 0.96f, 0.95f, 0.86f, ba);
+            }
+
+            // Top-right Biome / Altitude / Peak Distance / Clock compass pill in Level_0
+            if (isLevel0) {
+                const char* bname = (app.survival.currentBiome >= 0 && app.survival.currentBiome < static_cast<int>(app.world.biomes.size()))
+                    ? app.world.biomes[app.survival.currentBiome].name : "SHORE";
+                m3d::Vec3 tp = app.world.peakPos - app.player.feetPos;
+                float peakDist = std::sqrt(tp.x * tp.x + tp.y * tp.y + tp.z * tp.z);
+                int hr = static_cast<int>(app.survival.timeOfDay) % 24;
+                int mn = static_cast<int>((app.survival.timeOfDay - std::floor(app.survival.timeOfDay)) * 60.0f);
+                char cbuf[96];
+                std::snprintf(cbuf, sizeof(cbuf), "%s  |  ALT %.0fm  |  PEAK %.0fm  |  %02d:%02d",
+                              bname, app.player.feetPos.y, peakDist, hr, mn);
+                drawBlurPanel(app, 820, 18, 440, 34, 0.10f, 0.12f, 0.15f, 0.62f);
+                u.drawTextSimple(820, 21, 440, 28, 16.0f, 2, cbuf, 0.94f, 0.93f, 0.85f, 0.96f);
+            }
+        }
+
+        // ---------- Real PEAK Stamina + Afflictions Bar (bottom-left, matching real game HUD!) ----------
+        float bx = 38.0f, by = 648.0f, bw = 396.0f, bh = 28.0f;
+        drawBlurPanel(app, bx - 4, by - 4, bw + 8, bh + 8, 0.08f, 0.09f, 0.11f, 0.52f);
+        u.drawOutlineByTag(pkui::kTagIconOutline, bx - 5, by - 5, bw + 10, bh + 10, 4.2f, 0.96f, 0.96f, 0.92f, 0.92f);
+
+        float baseStam = std::clamp(app.player.stamina, 0.0f, 1.0f);
+        float fillW = bw * baseStam;
+        float sr = (baseStam < 0.22f) ? 0.94f : (baseStam < 0.48f ? 0.95f : 0.34f);
+        float sg = (baseStam < 0.22f) ? 0.26f : (baseStam < 0.48f ? 0.80f : 0.88f);
+        float sb = (baseStam < 0.22f) ? 0.22f : 0.24f;
         if (fillW > 2.0f) drawBlurPanel(app, bx, by, fillW, bh, sr, sg, sb, 0.98f);
+
+        if (isLevel0) {
+            // Golden Extra Stamina bar extending right after base stamina
+            float exW = bw * std::clamp(app.survival.extraStamina, 0.0f, std::max(0.0f, 1.0f - baseStam));
+            if (exW > 2.0f) drawBlurPanel(app, bx + fillW, by + 3, exW, bh - 6, 0.98f, 0.84f, 0.22f, 0.98f);
+
+            // Right-aligned colored Affliction segments + real PEAK status icons above active segments!
+            float curRight = bx + bw;
+            auto drawAffSeg = [&](float frac, float r, float g, float b, uint32_t iconTag) {
+                if (frac <= 0.005f) return;
+                float segW = std::min(curRight - bx, bw * frac);
+                if (segW < 2.0f) return;
+                float sx = curRight - segW;
+                drawBlurPanel(app, sx, by, segW, bh, r, g, b, 0.96f);
+                float icX = std::clamp(sx + segW * 0.5f - 11.0f, bx, bx + bw - 22.0f);
+                u.drawIconByTag(iconTag, icX, by - 26.0f, 22.0f, 22.0f, r, g, b, 0.98f);
+                curRight = sx;
+            };
+            drawAffSeg(app.survival.injury, 0.92f, 0.22f, 0.20f, pkui::kTagIconInjury);
+            drawAffSeg(app.survival.hunger, 0.95f, 0.72f, 0.14f, pkui::kTagIconHunger);
+            drawAffSeg(app.survival.cold,   0.32f, 0.74f, 0.98f, pkui::kTagIconCold);
+            drawAffSeg(app.survival.weight, 0.56f, 0.58f, 0.64f, pkui::kTagIconWeight);
+        }
+
         if (app.player.flyMode) {
-            u.drawTextSimple(bx, by - 26, bw, 24, 17.0f, 1, "FREE-FLY [R3]", 0.95f, 0.92f, 0.75f, 0.95f);
+            u.drawTextSimple(bx, by - 26, 220, 24, 17.0f, 1, "FREE-FLY [R3]", 0.95f, 0.92f, 0.75f, 0.95f);
+        } else if (isLevel0 && app.survival.pitonRestTimer > 0.0f) {
+            u.drawTextSimple(bx, by - 26, 260, 24, 17.0f, 1, "PITON RESTING", 0.98f, 0.92f, 0.55f, 0.98f);
         } else if (app.player.climbing) {
-            u.drawTextSimple(bx, by - 26, bw, 24, 17.0f, 1, app.player.stamina <= 0.02f ? "SLIPPING!" : "CLIMBING", 0.95f, 0.92f, 0.75f, 0.95f);
+            u.drawTextSimple(bx, by - 26, 220, 24, 17.0f, 1, (baseStam + (isLevel0 ? app.survival.extraStamina : 0.0f)) <= 0.02f ? "SLIPPING!" : "CLIMBING", 0.95f, 0.92f, 0.75f, 0.95f);
         }
-        if (app.scene.kind == SceneKind::Level0) {
-            char alt[32];
-            std::snprintf(alt, sizeof(alt), "%.0fm", app.player.feetPos.y);
-            u.drawTextSimple(bx, by - 26, bw, 24, 18.0f, 4, alt, 0.92f, 0.95f, 1.0f, 0.95f);
+
+        // ---------- Real PEAK 3-Slot Hotbar (bottom-right, matching real game slots 1, 2, 3!) ----------
+        if (isLevel0 && app.overlay == Overlay::None) {
+            const float slotSz = 62.0f, gap = 10.0f;
+            const float startX = 1280.0f - 44.0f - (3.0f * slotSz + 2.0f * gap);
+            const float slotY = 612.0f;
+            for (int i = 0; i < 3; ++i) {
+                bool sel = (app.survival.activeSlot == i);
+                float sx = startX + i * (slotSz + gap);
+                float sy = sel ? (slotY - 4.0f) : slotY;
+                drawBlurPanel(app, sx, sy, slotSz, slotSz, 0.10f, 0.11f, 0.14f, sel ? 0.62f : 0.36f);
+                u.drawOutlineByTag(pkui::kTagIconOutline, sx - 2, sy - 2, slotSz + 4, slotSz + 4, 4.5f,
+                                   sel ? 1.0f : 0.92f, sel ? 0.96f : 0.92f, sel ? 0.72f : 0.88f, sel ? 0.98f : 0.72f);
+                game::ItemId item = app.survival.slots[i];
+                if (item != game::ItemId::None) {
+                    const auto& def = game::getItemDef(item);
+                    float tintR = (item == game::ItemId::CookedMarshmallow) ? 0.95f : 1.0f;
+                    float tintG = (item == game::ItemId::CookedMarshmallow) ? 0.74f : 1.0f;
+                    float tintB = (item == game::ItemId::CookedMarshmallow) ? 0.45f : 1.0f;
+                    u.drawIconByTag(def.iconTag, sx + 6, sy + 6, slotSz - 12, slotSz - 12, tintR, tintG, tintB, 1.0f);
+                }
+                // Cream number badge 1 / 2 / 3 below slot
+                float bx2 = sx + slotSz * 0.5f - 10.0f, by2 = slotY + slotSz + 6.0f;
+                drawBlurPanel(app, bx2, by2, 20.0f, 20.0f, 0.94f, 0.92f, 0.84f, sel ? 0.98f : 0.75f);
+                char nb[2] = {static_cast<char>('1' + i), '\0'};
+                u.drawTextSimple(bx2, by2 + 1.0f, 20.0f, 18.0f, 14.0f, 2, nb, 0.24f, 0.20f, 0.16f, 1.0f);
+            }
+            game::ItemId curItem = app.survival.slots[app.survival.activeSlot];
+            if (curItem != game::ItemId::None) {
+                const auto& def = game::getItemDef(curItem);
+                char ibuf[80];
+                std::snprintf(ibuf, sizeof(ibuf), "%s  [Y] %s  [X] DROP", def.name, def.useVerb);
+                u.drawTextSimple(startX - 80.0f, slotY - 28.0f, 300.0f, 22.0f, 15.0f, 4, ibuf, 0.96f, 0.95f, 0.86f, 0.95f);
+            } else {
+                u.drawTextSimple(startX - 40.0f, slotY - 26.0f, 260.0f, 20.0f, 14.0f, 4, "[D-PAD] SLOTS", 0.88f, 0.88f, 0.82f, 0.75f);
+            }
         }
+
         if (app.settings.showPerfHud) {
             char pbuf[128];
             std::snprintf(pbuf, sizeof(pbuf), "%s | %.1f FPS | DRAWN %u/%zu | TRIS %llu",
@@ -1260,32 +1630,33 @@ void buildUI(App& app) {
 
     // ---------- Overlays (Real Unity Pages!) ----------
     if (app.overlay == Overlay::Settings) {
-        st.selectedGroup = (app.settingsCursor == 9) ? static_cast<uint32_t>(pkui::kGroupSettingsBack) : 0u;
+        st.selectedGroup = (app.settingsCursor == 10) ? static_cast<uint32_t>(pkui::kGroupSettingsBack) : 0u;
         // Real Unity SettingsPage backdrop, SETTINGS header, and red UI_Banner BACK button!
         u.renderUnityPage(pkui::kPageSettings, st);
 
-        char vals[9][32];
+        char vals[10][32];
         std::snprintf(vals[0], sizeof(vals[0]), "< %.2fx >", app.settings.sensitivity);
         std::snprintf(vals[1], sizeof(vals[1]), "< %s >", app.settings.invertY ? "ON" : "OFF");
         std::snprintf(vals[2], sizeof(vals[2]), "< %s >", app.settings.invertX ? "ON" : "OFF");
         std::snprintf(vals[3], sizeof(vals[3]), "< %.0f >", app.settings.fov);
         std::snprintf(vals[4], sizeof(vals[4]), "< %.0fm >", app.settings.renderDistance);
-        std::snprintf(vals[5], sizeof(vals[5]), "< %s >", app.settings.jumpToClimb ? "ON" : "OFF");
-        std::snprintf(vals[6], sizeof(vals[6]), "< %s >", app.settings.frustumCull ? "ON" : "OFF");
-        std::snprintf(vals[7], sizeof(vals[7]), "< %s >", app.settings.showPerfHud ? "ON" : "OFF");
-        std::snprintf(vals[8], sizeof(vals[8]), "[A]");
-        static const char* kLabels[9] = {
+        std::snprintf(vals[5], sizeof(vals[5]), "< %.0f%% >", app.settings.masterVolume * 100.0f);
+        std::snprintf(vals[6], sizeof(vals[6]), "< %s >", app.settings.jumpToClimb ? "ON" : "OFF");
+        std::snprintf(vals[7], sizeof(vals[7]), "< %s >", app.settings.frustumCull ? "ON" : "OFF");
+        std::snprintf(vals[8], sizeof(vals[8]), "< %s >", app.settings.showPerfHud ? "ON" : "OFF");
+        std::snprintf(vals[9], sizeof(vals[9]), "[A]");
+        static const char* kLabels[10] = {
             "LOOK SENSITIVITY", "INVERT Y AXIS", "INVERT X AXIS", "FIELD OF VIEW",
-            "RENDER DISTANCE", "JUMP TO CLIMB", "FRUSTUM CULLING", "SHOW PERF HUD",
-            "RE-RUN FIRST-TIME SETUP"
+            "RENDER DISTANCE", "MASTER VOLUME", "JUMP TO CLIMB", "FRUSTUM CULLING",
+            "SHOW PERF HUD", "RE-RUN FIRST-TIME SETUP"
         };
-        for (int i = 0; i < 9; ++i) {
-            float ry = 128.0f + i * 48.0f;
+        for (int i = 0; i < 10; ++i) {
+            float ry = 122.0f + i * 44.0f;
             bool sel = (app.settingsCursor == i);
-            drawBlurPanel(app, 320, ry, 640, 40, sel ? 0.78f : 0.24f, sel ? 0.64f : 0.22f, sel ? 0.48f : 0.21f, sel ? 0.96f : 0.78f);
+            drawBlurPanel(app, 320, ry, 640, 38, sel ? 0.78f : 0.24f, sel ? 0.64f : 0.22f, sel ? 0.48f : 0.21f, sel ? 0.96f : 0.78f);
             float tr = sel ? 0.24f : 0.90f, tg = sel ? 0.18f : 0.89f, tb = sel ? 0.15f : 0.82f;
-            u.drawTextSimple(344, ry + 4, 420, 32, 20.0f, 1, kLabels[i], tr, tg, tb, 1.0f);
-            u.drawTextSimple(750, ry + 4, 186, 32, 20.0f, 4, vals[i], tr, tg, tb, 1.0f);
+            u.drawTextSimple(344, ry + 3, 420, 32, 19.0f, 1, kLabels[i], tr, tg, tb, 1.0f);
+            u.drawTextSimple(750, ry + 3, 186, 32, 19.0f, 4, vals[i], tr, tg, tb, 1.0f);
         }
     } else if (app.overlay == Overlay::Credits) {
         u.drawRect(0, 0, 1280, 720, 0.04f, 0.05f, 0.07f, 0.88f);
@@ -1375,6 +1746,22 @@ void buildUI(App& app) {
             float tr = sel ? 0.26f : 0.90f, tg = sel ? 0.19f : 0.89f, tb = sel ? 0.16f : 0.82f;
             u.drawTextSimple(456, ry + 6, 368, 34, 22.0f, 2, items[i], tr, tg, tb, 1.0f);
         }
+    } else if (app.overlay == Overlay::SummitVictory) {
+        u.drawRect(0, 0, 1280, 720, 0.04f, 0.06f, 0.08f, 0.72f);
+        drawBlurPanel(app, 300, 130, 680, 460, 0.90f, 0.88f, 0.78f, 0.98f);
+        u.drawTextSimple(320, 158, 640, 52, 42.0f, 2, "PEAK CONQUERED!", 0.19f, 0.29f, 0.82f, 1.0f);
+        int mins = static_cast<int>(app.survival.runElapsedSec) / 60;
+        int secs = static_cast<int>(app.survival.runElapsedSec) % 60;
+        char s1[96], s2[96], s3[96];
+        std::snprintf(s1, sizeof(s1), "CLIMB TIME: %02d:%02d   |   MAX ALTITUDE: %.0fm", mins, secs, app.survival.maxAltitude);
+        std::snprintf(s2, sizeof(s2), "LUGGAGE OPENED: %d   |   CAMPFIRES LIT: %d", app.survival.luggageOpened, app.survival.campfiresLit);
+        std::snprintf(s3, sizeof(s3), "MAX UNLOCKED ASCENT: %d", app.settings.maxUnlockedAscent);
+        u.drawTextSimple(320, 240, 640, 34, 22.0f, 2, s1, 0.26f, 0.20f, 0.18f, 1.0f);
+        u.drawTextSimple(320, 286, 640, 34, 22.0f, 2, s2, 0.26f, 0.20f, 0.18f, 1.0f);
+        u.drawTextSimple(320, 336, 640, 36, 24.0f, 2, s3, 0.14f, 0.50f, 0.34f, 1.0f);
+        drawBlurPanel(app, 420, 412, 440, 52, 0.19f, 0.29f, 0.96f, 1.0f);
+        u.drawTextSimple(420, 418, 440, 40, 24.0f, 2, "[A] RETURN TO AIRPORT", 0.98f, 0.98f, 0.96f, 1.0f);
+        u.drawTextSimple(320, 494, 640, 30, 18.0f, 2, "[B] KEEP EXPLORING SUMMIT", 0.36f, 0.28f, 0.24f, 0.90f);
     }
 
     if (!app.missingAssetWarning.empty()) {
@@ -1404,7 +1791,7 @@ void renderFrame(App& app, float dt) {
     bool draw3d = (app.state == AppState::Title || app.state == AppState::FirstTimeSetup || app.state == AppState::Playing);
     DkGpuAddr uboBase = dkMemBlockGetGpuAddr(app.uboMem);
     DkGpuAddr frameUboAddr = uboBase;
-    DkGpuAddr drawUboAddr = uboBase + DK_UNIFORM_BUF_ALIGNMENT;
+    DkGpuAddr drawUboAddr = uboBase + 2 * DK_UNIFORM_BUF_ALIGNMENT;
 
     m3d::Vec3 camPos = app.player.feetPos;
     float yaw = app.player.yaw, pitch = app.player.pitch, fovDeg = app.settings.fov;
@@ -1461,6 +1848,14 @@ void renderFrame(App& app, float dt) {
     m3d::Mat4 lightProj = m3d::Mat4::orthoLH_ZO(-kShadowRadius, kShadowRadius, -kShadowRadius, kShadowRadius, 1.0f, 480.0f);
     m3d::Mat4 lightVP = m3d::Mat4::mul(lightProj, lightView);
 
+    // Dynamic biome/day-night sky palette (Shore default for Title & Airport, live interpolated for Level_0)
+    game::SkyPalette skyPal{};
+    if (app.scene.kind == SceneKind::Level0) {
+        skyPal = app.survival.sky;
+        fogStart *= skyPal.fogMul;
+        fogEnd = std::max(fogStart + 40.0f, fogEnd * std::clamp(skyPal.fogMul, 0.72f, 1.15f));
+    }
+
     FrameUBO fubo{};
     std::memcpy(fubo.viewProj, vpMat.m, sizeof(fubo.viewProj));
     std::memcpy(fubo.lightViewProj, lightVP.m, sizeof(fubo.lightViewProj));
@@ -1469,12 +1864,17 @@ void renderFrame(App& app, float dt) {
     fubo.camRight[0] = camRight.x; fubo.camRight[1] = camRight.y; fubo.camRight[2] = camRight.z; fubo.camRight[3] = tanHalfFov * aspect;
     fubo.camUp[0] = camUp.x; fubo.camUp[1] = camUp.y; fubo.camUp[2] = camUp.z; fubo.camUp[3] = tanHalfFov;
     fubo.camFwd[0] = forward.x; fubo.camFwd[1] = forward.y; fubo.camFwd[2] = forward.z; fubo.camFwd[3] = fogStart;
+    fubo.skyTop[0] = skyPal.skyTop[0]; fubo.skyTop[1] = skyPal.skyTop[1]; fubo.skyTop[2] = skyPal.skyTop[2]; fubo.skyTop[3] = skyPal.fogMul;
+    fubo.skyMid[0] = skyPal.skyMid[0]; fubo.skyMid[1] = skyPal.skyMid[1]; fubo.skyMid[2] = skyPal.skyMid[2]; fubo.skyMid[3] = 1.0f;
+    fubo.skyHor[0] = skyPal.skyHor[0]; fubo.skyHor[1] = skyPal.skyHor[1]; fubo.skyHor[2] = skyPal.skyHor[2]; fubo.skyHor[3] = 1.0f;
+    fubo.sunCol[0] = skyPal.sunCol[0]; fubo.sunCol[1] = skyPal.sunCol[1]; fubo.sunCol[2] = skyPal.sunCol[2]; fubo.sunCol[3] = 1.0f;
+    fubo.ambSky[0] = skyPal.ambSky[0]; fubo.ambSky[1] = skyPal.ambSky[1]; fubo.ambSky[2] = skyPal.ambSky[2]; fubo.ambSky[3] = 1.0f;
 
-    dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 0, frameUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
-    dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, frameUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
+    dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 0, frameUboAddr, 2 * DK_UNIFORM_BUF_ALIGNMENT);
+    dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, frameUboAddr, 2 * DK_UNIFORM_BUF_ALIGNMENT);
     dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 1, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
     dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
-    dkCmdBufPushConstants(cmd, frameUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(fubo), &fubo);
+    dkCmdBufPushConstants(cmd, frameUboAddr, 2 * DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(fubo), &fubo);
 
     // ---------- Pass 0: Real-Time Directional Sun Shadow Map (1024x1024 Z24S8) ----------
     if (draw3d && app.scene.loaded && app.scene.vtxMem && app.scene.idxMem) {
@@ -1796,8 +2196,13 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
     }
 
     if (app.state == AppState::Pretitle) {
+        if (!app.pretitleSfxPlayed) {
+            app.pretitleSfxPlayed = true;
+            app.audio.playSfx(audio::kSfxPretitle, 0.85f);
+        }
         bool skip = (kDown & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus | HidNpadButton_X)) != 0;
         if (skip || app.stateTime >= 8.0f) {
+            if (skip) app.audio.playSfx(audio::kSfxUiClick, 0.75f);
             AppState target = app.settings.firstLaunchDone ? AppState::Title : AppState::FirstTimeSetup;
             startSceneTransition(app, SceneKind::Title, target, "LOADING PEAK", "Preparing Beach...");
         }
@@ -1807,52 +2212,76 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
     int dy = 0, dx = 0;
     readNav(kDown, ly, lx, dt, app.navRepeatTimer, dy, dx);
 
+    if (app.overlay == Overlay::SummitVictory) {
+        if (kDown & HidNpadButton_A) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.8f);
+            startSceneTransition(app, SceneKind::Airport, AppState::Playing, "AIRPORT", "Returning to Terminal...");
+        } else if (kDown & HidNpadButton_B) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.7f);
+            app.overlay = Overlay::None;
+        }
+        return;
+    }
+
     if (app.overlay == Overlay::OfflineModal) {
-        if (kDown & (HidNpadButton_A | HidNpadButton_B)) app.overlay = Overlay::None;
+        if (kDown & (HidNpadButton_A | HidNpadButton_B)) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.75f);
+            app.overlay = Overlay::None;
+        }
         return;
     }
 
     if (app.overlay == Overlay::Credits) {
         if (ly > 0.25f || (kHeld & HidNpadButton_Up)) app.creditsScroll = std::max(0.0f, app.creditsScroll - 180.0f * dt);
         if (ly < -0.25f || (kHeld & HidNpadButton_Down)) app.creditsScroll = std::min(320.0f, app.creditsScroll + 180.0f * dt);
-        if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) app.overlay = Overlay::None;
+        if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.75f);
+            app.overlay = Overlay::None;
+        }
         return;
     }
 
     if (app.overlay == Overlay::Settings) {
-        if (dy != 0) app.settingsCursor = (app.settingsCursor + dy + 10) % 10;
+        if (dy != 0) {
+            app.settingsCursor = (app.settingsCursor + dy + 11) % 11;
+            app.audio.playSfx(audio::kSfxUiHover, 0.65f);
+        }
         if (dx != 0) {
+            app.audio.playSfx(audio::kSfxUiHover, 0.65f, 1.08f);
             switch (app.settingsCursor) {
                 case 0: app.settings.sensitivity = std::clamp(app.settings.sensitivity + dx * 0.1f, 0.4f, 2.5f); break;
                 case 1: app.settings.invertY = !app.settings.invertY; break;
                 case 2: app.settings.invertX = !app.settings.invertX; break;
                 case 3: app.settings.fov = std::clamp(app.settings.fov + dx * 5.0f, 55.0f, 95.0f); break;
                 case 4: app.settings.renderDistance = std::clamp(app.settings.renderDistance + dx * 25.0f, 150.0f, 700.0f); break;
-                case 5: app.settings.jumpToClimb = !app.settings.jumpToClimb; break;
-                case 6: app.settings.frustumCull = !app.settings.frustumCull; break;
-                case 7: app.settings.showPerfHud = !app.settings.showPerfHud; break;
+                case 5: app.settings.masterVolume = std::clamp(app.settings.masterVolume + dx * 0.1f, 0.0f, 1.0f); break;
+                case 6: app.settings.jumpToClimb = !app.settings.jumpToClimb; break;
+                case 7: app.settings.frustumCull = !app.settings.frustumCull; break;
+                case 8: app.settings.showPerfHud = !app.settings.showPerfHud; break;
                 default: break;
             }
         }
         if (kDown & HidNpadButton_A) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.8f);
             if (app.settingsCursor == 1) app.settings.invertY = !app.settings.invertY;
             else if (app.settingsCursor == 2) app.settings.invertX = !app.settings.invertX;
-            else if (app.settingsCursor == 5) app.settings.jumpToClimb = !app.settings.jumpToClimb;
-            else if (app.settingsCursor == 6) app.settings.frustumCull = !app.settings.frustumCull;
-            else if (app.settingsCursor == 7) app.settings.showPerfHud = !app.settings.showPerfHud;
-            else if (app.settingsCursor == 8) {
+            else if (app.settingsCursor == 6) app.settings.jumpToClimb = !app.settings.jumpToClimb;
+            else if (app.settingsCursor == 7) app.settings.frustumCull = !app.settings.frustumCull;
+            else if (app.settingsCursor == 8) app.settings.showPerfHud = !app.settings.showPerfHud;
+            else if (app.settingsCursor == 9) {
                 app.settings.firstLaunchDone = false;
                 app.settings.save();
                 app.overlay = Overlay::None;
                 app.state = AppState::FirstTimeSetup;
                 return;
-            } else if (app.settingsCursor == 9) {
+            } else if (app.settingsCursor == 10) {
                 app.settings.save();
                 app.overlay = app.overlayReturn;
                 return;
             }
         }
         if (kDown & HidNpadButton_B) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.75f);
             app.settings.save();
             app.overlay = app.overlayReturn;
         }
@@ -1860,21 +2289,39 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
     }
 
     if (app.overlay == Overlay::BoardingPass) {
-        if (dx != 0) app.boardingAscent = std::clamp(app.boardingAscent + dx, -1, 7);
+        if (dx != 0) {
+            int next = std::clamp(app.boardingAscent + dx, -1, 7);
+            if (next != app.boardingAscent) {
+                app.boardingAscent = next;
+                app.audio.playSfx(audio::kSfxUiHover, 0.75f);
+            }
+        }
         if (kDown & HidNpadButton_A) {
             app.player.currentAscent = app.boardingAscent;
+            app.audio.playSfx(audio::kSfxBoardingStart, 0.95f);
             startSceneTransition(app, SceneKind::Level0, AppState::Playing,
                                  "BOARDING FLIGHT", "Flying to Island Level_0...");
             return;
         }
-        if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) app.overlay = Overlay::None;
+        if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.75f);
+            app.overlay = Overlay::None;
+        }
         return;
     }
 
     if (app.overlay == Overlay::Pause) {
-        if (dy != 0) app.pauseCursor = (app.pauseCursor + dy + 6) % 6;
-        if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) { app.overlay = Overlay::None; return; }
+        if (dy != 0) {
+            app.pauseCursor = (app.pauseCursor + dy + 6) % 6;
+            app.audio.playSfx(audio::kSfxUiHover, 0.65f);
+        }
+        if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.75f);
+            app.overlay = Overlay::None;
+            return;
+        }
         if (kDown & HidNpadButton_A) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.8f);
             switch (app.pauseCursor) {
                 case 0: app.overlay = Overlay::None; break;
                 case 1: app.settingsCursor = 0; app.overlayReturn = Overlay::Pause; app.overlay = Overlay::Settings; break;
@@ -1897,6 +2344,7 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
 
     if (app.state == AppState::FirstTimeSetup) {
         if (kDown & (HidNpadButton_A | HidNpadButton_Plus)) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.8f);
             app.settings.firstLaunchDone = true;
             app.settings.save();
             app.state = AppState::Title;
@@ -1906,8 +2354,12 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
     }
 
     if (app.state == AppState::Title) {
-        if (dy != 0) app.titleCursor = (app.titleCursor + dy + 7) % 7;
+        if (dy != 0) {
+            app.titleCursor = (app.titleCursor + dy + 7) % 7;
+            app.audio.playSfx(audio::kSfxUiHover, 0.7f);
+        }
         if (kDown & HidNpadButton_A) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.85f);
             switch (app.titleCursor) {
                 case 0:
                     app.modalTitle = "ONLINE DISABLED";
@@ -1987,6 +2439,16 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    if (app.audio.initHardware()) {
+        if (app.audio.loadPack(kAudioPackPath)) {
+            writeLogLine("[AUDIO] audout initialized & audio.pkau loaded");
+        } else {
+            writeLogLine("[AUDIO] WARN: audio.pkau not found on SD card");
+        }
+    } else {
+        writeLogLine("[AUDIO] WARN: audoutInitialize failed");
+    }
+
     app.state = AppState::Pretitle;
     app.stateTime = 0.0f;
 
@@ -2013,7 +2475,9 @@ int main(int argc, char* argv[]) {
         if (std::fabs(rx) < 0.14f) rx = 0.0f;
         if (std::fabs(ry) < 0.14f) ry = 0.0f;
 
+        app.audio.masterVol = app.settings.masterVolume;
         updateInputAndState(app, dt, kDown, kHeld, lx, ly, rx, ry);
+        app.audio.update();
         renderFrame(app, dt);
 
         app.framesInWindow++;
@@ -2027,6 +2491,7 @@ int main(int argc, char* argv[]) {
     }
 
     logSnapshot(app, "EXIT");
+    app.audio.shutdown();
     shutdownGraphics(app);
     romfsExit();
     if (useSocket) socketExit();

@@ -274,6 +274,32 @@ struct UiRenderer {
         drawSdfTextInRect(text, fontPx, align, false, o, ax, ay, r, g, b, a);
     }
 
+    int32_t findHudSpriteByTag(uint32_t tag) const {
+        if (!loadedPack || pkui::kPageStaminaHud >= pages.size()) return -1;
+        const auto& pg = pages[pkui::kPageStaminaHud];
+        for (uint32_t i = 0; i < pg.node_count; ++i) {
+            const auto& n = nodes[pg.first_node + i];
+            if (n.tag == tag) return n.sprite_id;
+        }
+        return -1;
+    }
+
+    void drawIconByTag(uint32_t tag, float x, float y, float w, float h,
+                       float r = 1.0f, float g = 1.0f, float b = 1.0f, float a = 1.0f) {
+        int32_t sid = findHudSpriteByTag(tag);
+        if (sid < 0 || static_cast<size_t>(sid) >= spriteHandles.size()) return;
+        float o[2] = {x, y}, ax[2] = {w, 0}, ay[2] = {0, h};
+        pushAffineSubRect(spriteHandles[sid], 0.0f, o, ax, ay, 0, 0, 1, 1, 0, 0, 1, 1, r, g, b, a);
+    }
+
+    void drawOutlineByTag(uint32_t tag, float x, float y, float w, float h, float ppuMul,
+                          float r, float g, float b, float a) {
+        int32_t sid = findHudSpriteByTag(tag);
+        if (sid < 0 || static_cast<size_t>(sid) >= spriteHandles.size()) return;
+        float o[2] = {x, y}, ax[2] = {w, 0}, ay[2] = {0, h};
+        drawSpriteSliced(sid, o, ax, ay, ppuMul, 2.0f, r, g, b, a);
+    }
+
     void renderUnityPage(uint32_t pageId, const UiPageRenderState& st) {
         if (!loadedPack || pageId >= pages.size()) return;
         const auto& pg = pages[pageId];

@@ -52,8 +52,24 @@ enum NodeTag : uint32_t {
     kTagBpScout3 = 25,
     kTagBpScout4 = 26,
     kTagBpStartBtn = 27,
-    // Stamina HUD fill
+    // Stamina HUD fill + real PEAK HUD status & item icon tags (stored in kPageStaminaHud)
     kTagStaminaFill = 30,
+    kTagIconOutline = 40,
+    kTagIconInjury = 41,
+    kTagIconHunger = 42,
+    kTagIconCold = 43,
+    kTagIconWeight = 44,
+    kTagIconTrailMix = 45,
+    kTagIconGranola = 46,
+    kTagIconMarshmallow = 47,
+    kTagIconCoconut = 48,
+    kTagIconBandage = 49,
+    kTagIconMedkit = 50,
+    kTagIconEnergyDrink = 51,
+    kTagIconPiton = 52,
+    kTagIconFlare = 53,
+    kTagIconLantern = 54,
+    kTagIconBerry = 55,
 };
 
 // Interactive group IDs on Title / FirstTimeSetup / BoardingPass

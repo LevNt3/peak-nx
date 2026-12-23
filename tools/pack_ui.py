@@ -79,6 +79,22 @@ TAG_BP_SCOUT3 = 25
 TAG_BP_SCOUT4 = 26
 TAG_BP_START_BTN = 27
 TAG_STAMINA_FILL = 30
+TAG_ICON_OUTLINE = 40
+TAG_ICON_INJURY = 41
+TAG_ICON_HUNGER = 42
+TAG_ICON_COLD = 43
+TAG_ICON_WEIGHT = 44
+TAG_ICON_TRAILMIX = 45
+TAG_ICON_GRANOLA = 46
+TAG_ICON_MARSHMALLOW = 47
+TAG_ICON_COCONUT = 48
+TAG_ICON_BANDAGE = 49
+TAG_ICON_MEDKIT = 50
+TAG_ICON_ENERGYDRINK = 51
+TAG_ICON_PITON = 52
+TAG_ICON_FLARE = 53
+TAG_ICON_LANTERN = 54
+TAG_ICON_BERRY = 55
 
 GROUP_NONE = 0
 GROUP_TITLE_HOST = 1
@@ -448,6 +464,32 @@ def pack_ui(out_path: Path) -> None:
         print(f"  sprite[{sid:2d}] {sname}: {w}x{h} border={[round(x,1) for x in border]} ppu={ppu:.1f}")
         return sid
 
+    def get_or_pack_tex2d(tex_obj: Any, max_dim: int = 128) -> int:
+        if tex_obj is None or tex_obj.type.name != "Texture2D":
+            return -1
+        key = (tex_obj.assets_file.name, tex_obj.path_id)
+        if key in sprite_map:
+            return sprite_map[key]
+        tt = tex_obj.read_typetree()
+        sname = str(tt.get("m_Name", ""))
+        try:
+            img = tex_obj.read().image.convert("RGBA")
+        except Exception:
+            sprite_map[key] = -1
+            return -1
+        if max(img.size) > max_dim:
+            img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        w, h = img.size
+        raw = img.tobytes()
+        pad_bytes(sprite_blob, 512)
+        off = len(sprite_blob)
+        sprite_blob.extend(raw)
+        sid = len(sprites)
+        sprite_map[key] = sid
+        sprites.append((w, h, off, len(raw), (0.0, 0.0, 0.0, 0.0), 100.0))
+        print(f"  icon  [{sid:2d}] {sname}: {w}x{h}")
+        return sid
+
     # String table
     str_blob = bytearray(b"\x00")
     str_cache: dict[str, int] = {"": 0}
@@ -711,14 +753,47 @@ def pack_ui(out_path: Path) -> None:
                         tag_fn=bp_tag, group_fn=bp_group, force_active_root=True)
     pages.append((PAGE_BOARDING_PASS, p4_start, len(all_nodes) - p4_start))
 
-    # ---------- PAGE 5: Stamina HUD (level3/StaminaBar or Bar) ----------
+    # ---------- PAGE 5: Stamina & Gameplay HUD Icons (real PEAK status + item icons!) ----------
     p5_start = len(all_nodes)
-    sb_rt = ext3.find_rt_by_name("StaminaBar")
-    if sb_rt is not None:
-        walk_unity_tree(ext3, sb_rt, REF_W, REF_H, 0.0, 0.0, canvas_mat, GROUP_NONE, "",
-                        include_inactive_names=set(), skip_names=set(),
-                        tag_fn=lambda n, p: TAG_STAMINA_FILL if "fill" in n.lower() else TAG_NONE,
-                        group_fn=lambda n, p, g: g, force_active_root=True)
+    sprite_by_name: dict[str, Any] = {}
+    tex_by_name: dict[str, Any] = {}
+    for fn_src in ("sharedassets3.assets", "resources.assets"):
+        for o in envs[fn_src].objects:
+            if o.type.name == "Sprite":
+                nm = str(o.read_typetree().get("m_Name", ""))
+                if nm and nm not in sprite_by_name:
+                    sprite_by_name[nm] = o
+            elif o.type.name == "Texture2D":
+                nm = str(o.read_typetree().get("m_Name", ""))
+                if nm and nm not in tex_by_name:
+                    tex_by_name[nm] = o
+
+    hud_sprite_specs = [
+        (TAG_ICON_OUTLINE,     "Sprite",    "UI_Blur_Outlne"),
+        (TAG_ICON_INJURY,      "Sprite",    "IC_Injury"),
+        (TAG_ICON_HUNGER,      "Sprite",    "IC_Stomach"),
+        (TAG_ICON_COLD,        "Sprite",    "IC_Cold"),
+        (TAG_ICON_WEIGHT,      "Sprite",    "IC_Weight"),
+        (TAG_ICON_TRAILMIX,    "Texture2D", "TrailMix"),
+        (TAG_ICON_GRANOLA,     "Texture2D", "Granola Bar"),
+        (TAG_ICON_MARSHMALLOW, "Texture2D", "Marshmallow"),
+        (TAG_ICON_COCONUT,     "Texture2D", "Item_Coconut_half"),
+        (TAG_ICON_BANDAGE,     "Texture2D", "Bandages"),
+        (TAG_ICON_MEDKIT,      "Texture2D", "FirstAidKit"),
+        (TAG_ICON_ENERGYDRINK, "Texture2D", "Energy Drink"),
+        (TAG_ICON_PITON,       "Texture2D", "RopeSpool"),
+        (TAG_ICON_FLARE,       "Texture2D", "Flare"),
+        (TAG_ICON_LANTERN,     "Texture2D", "Lantern"),
+        (TAG_ICON_BERRY,       "Texture2D", "Apple Berry Red"),
+    ]
+    for tag_id, otype, name in hud_sprite_specs:
+        if otype == "Sprite":
+            sid = get_or_pack_sprite(sprite_by_name.get(name))
+        else:
+            sid = get_or_pack_tex2d(tex_by_name.get(name), 128)
+        if sid >= 0:
+            emit_node(KIND_IMAGE, tag_id, GROUP_NONE, sid, 0, 0, "", 0.0, (1.0, 1.0, 1.0, 1.0),
+                      canvas_mat, 64.0, 64.0, 0.5, 0.5, 1.0, FLAG_HIDDEN)
     pages.append((PAGE_STAMINA_HUD, p5_start, len(all_nodes) - p5_start))
 
     # Assemble binary PKUI v3

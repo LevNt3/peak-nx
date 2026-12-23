@@ -13,6 +13,11 @@ layout (std140, binding = 0) uniform FrameUBO {
     vec4 uCamRight; // xyz = right, w = tanHalfFov * aspect
     vec4 uCamUp;    // xyz = up, w = tanHalfFov
     vec4 uCamFwd;   // xyz = fwd, w = fogStart
+    vec4 uSkyTop;   // rgb = sRGB top sky, w = fogMul
+    vec4 uSkyMid;   // rgb = sRGB mid sky, w = unused
+    vec4 uSkyHor;   // rgb = sRGB horizon sky, w = unused
+    vec4 uSunCol;   // rgb = linear sun color, w = unused
+    vec4 uAmbSky;   // rgb = linear sky ambient, w = unused
 };
 
 layout (std140, binding = 1) uniform DrawUBO {
@@ -47,19 +52,20 @@ vec3 acesFilm(vec3 x)
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
-// PEAK BaseProfile (9 AM Shore) 3-stop mint-aqua sky + warm sun scatter (matches sky.frag 1:1!)
+// Dynamic PEAK Biome & Day/Night sky gradient (matches sky.frag 1:1!)
 vec3 evalSkyLinear(vec3 dir, vec3 sun)
 {
-    vec3 horizonLin = srgbToLinear(vec3(0.86, 0.95, 0.91)) * 1.48;
-    vec3 midLin     = srgbToLinear(vec3(0.64, 0.89, 0.87)) * 1.42;
-    vec3 zenithLin  = srgbToLinear(vec3(0.40, 0.78, 0.80)) * 1.38;
+    vec3 horizonLin = srgbToLinear(uSkyHor.rgb) * 1.48;
+    vec3 midLin     = srgbToLinear(uSkyMid.rgb) * 1.42;
+    vec3 zenithLin  = srgbToLinear(uSkyTop.rgb) * 1.38;
 
     float h = clamp(dir.y, 0.0, 1.0);
     vec3 sky = mix(horizonLin, midLin, smoothstep(0.0, 0.30, h));
     sky = mix(sky, zenithLin, smoothstep(0.26, 0.86, h));
 
     float sunDot = max(dot(dir, sun), 0.0);
-    sky += vec3(1.0, 0.95, 0.80) * (pow(sunDot, 7.0) * 0.24 + pow(sunDot, 64.0) * 0.40);
+    vec3 sunTint = uSunCol.rgb * 0.65;
+    sky += sunTint * (pow(sunDot, 7.0) * 0.24 + pow(sunDot, 64.0) * 0.40);
 
     float horFade = smoothstep(0.16, -0.02, dir.y);
     sky = mix(sky, horizonLin, horFade * 0.82);
@@ -178,14 +184,14 @@ void main()
     float curv = clamp(length(dFdx(n)) + length(dFdy(n)), 0.0, 1.0);
     float facetAO = 1.0 - curv * 0.14;
 
-    // PEAK BaseProfile Shore lighting (matches level1 ambSky*0.5 + warm golden sun):
+    // Dynamic PEAK Biome & Day/Night lighting
     bool isFoliage = ((uFlags.y & 1u) != 0u);
     float sunRamp = smoothstep(-0.08, 0.30, rawNdl) * (0.42 + 0.58 * max(rawNdl, 0.0));
     float hemi = bumpN.y * 0.5 + 0.5;
-    vec3 skyAmb = vec3(0.36, 0.45, 0.47);  // soft coastal seafoam-teal skylight in rock shadows
-    vec3 gndAmb = vec3(0.30, 0.26, 0.18);  // warm sandy bounce light underneath rocks & palms
+    vec3 skyAmb = uAmbSky.rgb;
+    vec3 gndAmb = uAmbSky.rgb * vec3(0.82, 0.60, 0.42);
     vec3 ambient = mix(gndAmb, skyAmb, hemi) * facetAO;
-    vec3 sunCol = vec3(1.68, 1.48, 1.06) * sunRamp * shadow;
+    vec3 sunCol = uSunCol.rgb * sunRamp * shadow;
 
     // Warm sunlit translucency on foliage (palm fronds & beach grass glow naturally)
     vec3 sss = vec3(0.0);

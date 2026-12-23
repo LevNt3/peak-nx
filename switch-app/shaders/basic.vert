@@ -12,6 +12,11 @@ layout (std140, binding = 0) uniform FrameUBO {
     vec4 uCamRight; // xyz = right, w = tanHalfFov * aspect
     vec4 uCamUp;    // xyz = up, w = tanHalfFov
     vec4 uCamFwd;   // xyz = fwd, w = fogStart
+    vec4 uSkyTop;   // rgb = sRGB top sky, w = fogMul
+    vec4 uSkyMid;   // rgb = sRGB mid sky, w = unused
+    vec4 uSkyHor;   // rgb = sRGB horizon sky, w = unused
+    vec4 uSunCol;   // rgb = linear sun color, w = unused
+    vec4 uAmbSky;   // rgb = linear sky ambient, w = unused
 };
 
 layout (std140, binding = 1) uniform DrawUBO {
