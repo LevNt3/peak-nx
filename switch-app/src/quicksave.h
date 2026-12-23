@@ -14,7 +14,7 @@ namespace save {
 
 static constexpr const char* kProfilePath = "sdmc:/switch/peak-nx/profile.cfg";
 static constexpr const char* kQuicksavePath = "sdmc:/switch/peak-nx/quicksave.dat";
-static constexpr uint32_t kQuicksaveVersion = 1;
+static constexpr uint32_t kQuicksaveVersion = 2;
 
 enum BadgeBits : uint32_t {
     kBadgeFirstSummit  = 1u << 0, // Reach the Peak

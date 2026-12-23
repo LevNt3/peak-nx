@@ -81,11 +81,21 @@ inline float ascentHungerRateMul(int ascent) { return (ascent < 0) ? 0.7f : (asc
 inline int   ascentWeightMod(int ascent)     { return (ascent >= 3) ? 1 : 0; }
 inline bool  ascentNightCold(int ascent)     { return ascent >= 5; }
 
+struct LuggageLidPart {
+    uint32_t instIdx = 0;
+    float origMat[16] = {};
+};
+
 struct LuggageState {
     m3d::Vec3 pos;
     uint32_t kind = 0;
     uint32_t seed = 1;
     bool opened = false;
+    float openAnim = 0.0f; // 0 = closed, 1 = lid swung open (~104 deg)
+    m3d::Vec3 hingePivot{0.0f, 0.0f, 0.0f};
+    m3d::Vec3 hingeAxis{1.0f, 0.0f, 0.0f};
+    m3d::Vec3 trayCenter{0.0f, 0.0f, 0.0f};
+    std::vector<LuggageLidPart> lidParts;
 };
 
 struct CampfireState {
@@ -97,8 +107,29 @@ struct CampfireState {
 struct DroppedItem {
     m3d::Vec3 pos;
     ItemId id = ItemId::None;
-    float bobPhase = 0.0f;
+    float restYaw = 0.0f;
+    float popTimer = 0.0f; // >0 only during brief suitcase pop-out arc
 };
+
+// Rotate a column-major 4x4 transform around world pivot & unit axis by angleRad (Rodrigues)
+inline m3d::Mat4 makeHingeRotatedMat(const float origMat[16], const m3d::Vec3& pivot,
+                                     const m3d::Vec3& axis, float angleRad) {
+    float c = std::cos(angleRad), s = std::sin(angleRad), t = 1.0f - c;
+    float x = axis.x, y = axis.y, z = axis.z;
+    m3d::Mat4 rot = m3d::Mat4::identity();
+    rot.m[0]  = t * x * x + c;     rot.m[4]  = t * x * y - s * z; rot.m[8]  = t * x * z + s * y;
+    rot.m[1]  = t * x * y + s * z; rot.m[5]  = t * y * y + c;     rot.m[9]  = t * y * z - s * x;
+    rot.m[2]  = t * x * z - s * y; rot.m[6]  = t * y * z + s * x; rot.m[10] = t * z * z + c;
+
+    m3d::Mat4 toOrig = m3d::Mat4::identity();
+    toOrig.m[12] = -pivot.x; toOrig.m[13] = -pivot.y; toOrig.m[14] = -pivot.z;
+    m3d::Mat4 toPiv = m3d::Mat4::identity();
+    toPiv.m[12] = pivot.x; toPiv.m[13] = pivot.y; toPiv.m[14] = pivot.z;
+
+    m3d::Mat4 orig{};
+    std::memcpy(orig.m, origMat, sizeof(orig.m));
+    return m3d::Mat4::mul(toPiv, m3d::Mat4::mul(rot, m3d::Mat4::mul(toOrig, orig)));
+}
 
 struct DeployedRope {
     m3d::Vec3 topPos;
@@ -204,7 +235,12 @@ struct WorldData {
 
         luggage.reserve(lds.size());
         for (const auto& l : lds) {
-            luggage.push_back({{l.pos[0], l.pos[1], l.pos[2]}, l.kind, l.seed, false});
+            LuggageState ls{};
+            ls.pos = {l.pos[0], l.pos[1], l.pos[2]};
+            ls.kind = l.kind;
+            ls.seed = l.seed;
+            ls.trayCenter = {l.pos[0], l.pos[1] + 0.35f, l.pos[2]};
+            luggage.push_back(std::move(ls));
         }
         campfires.reserve(cds.size());
         for (const auto& c : cds) {
@@ -426,6 +462,14 @@ struct SurvivalState {
         return dmg;
     }
 
+    bool hasSpaceForItem() const {
+        for (int i = 0; i < 3; ++i) if (slots[i] == ItemId::None) return true;
+        if (hasBackpack) {
+            for (int i = 0; i < 4; ++i) if (backpack[i] == ItemId::None) return true;
+        }
+        return false;
+    }
+
     bool addItem(ItemId item) {
         if (item == ItemId::None) return false;
         for (int i = 0; i < 3; ++i) {
@@ -447,6 +491,72 @@ struct SurvivalState {
         return false;
     }
 
+    // Open a suitcase like Luggage.cs: swings the real 3D lid open & spawns 2-3 physical 3D items inside to choose from!
+    int openLuggageAndSpawn(LuggageState& lug) {
+        if (lug.opened) return 0;
+        lug.opened = true;
+        lug.openAnim = 0.001f;
+        luggageOpened++;
+
+        int count = (lug.kind == 0) ? 2 : 3;
+        m3d::Vec3 base = (lug.trayCenter.x != 0.0f || lug.trayCenter.y != 0.0f || lug.trayCenter.z != 0.0f)
+            ? lug.trayCenter : m3d::Vec3{lug.pos.x, lug.pos.y + 0.35f, lug.pos.z};
+        m3d::Vec3 spreadDir = lug.hingeAxis;
+        float sl = std::sqrt(spreadDir.x * spreadDir.x + spreadDir.z * spreadDir.z);
+        spreadDir = (sl > 1e-4f) ? m3d::Vec3{spreadDir.x / sl, 0.0f, spreadDir.z / sl} : m3d::Vec3{1.0f, 0.0f, 0.0f};
+
+        for (int i = 0; i < count; ++i) {
+            ItemId id = rollLuggageLoot(lug.kind, lug.seed + static_cast<uint32_t>(i + 1) * 7919u);
+            float off = (static_cast<float>(i) - 0.5f * static_cast<float>(count - 1)) * 0.44f;
+            m3d::Vec3 p = {base.x + spreadDir.x * off, base.y, base.z + spreadDir.z * off};
+            float yaw = static_cast<float>((lug.seed + i * 31u) % 628u) * 0.01f;
+            droppedItems.push_back({p, id, yaw, 0.36f});
+        }
+        showToast("OPENED LUGGAGE - AIM AT ITEMS TO PICK UP", 2.2f);
+        return count;
+    }
+
+    // Crosshair ray/cone picker for physical 3D items sitting inside open suitcases or on the ground
+    int pickAimedItem(const m3d::Vec3& eyePos, const m3d::Vec3& camFwd) const {
+        int best = -1;
+        float bestScore = -1e9f;
+        for (size_t i = 0; i < droppedItems.size(); ++i) {
+            m3d::Vec3 to = droppedItems[i].pos - eyePos;
+            float d2 = m3d::dot(to, to);
+            if (d2 > 3.6f * 3.6f || d2 < 1e-5f) continue;
+            float dist = std::sqrt(d2);
+            float cosAng = m3d::dot(to, camFwd) / dist;
+            float minCos = (dist < 1.35f) ? 0.65f : 0.84f;
+            if (cosAng < minCos) continue;
+            float score = cosAng - dist * 0.025f;
+            if (score > bestScore) {
+                bestScore = score;
+                best = static_cast<int>(i);
+            }
+        }
+        return best;
+    }
+
+    // Take an aimed 3D item into an open slot, or swap it with the held hotbar slot if pack is full!
+    ItemId takeOrSwapDroppedItem(int idx) {
+        if (idx < 0 || static_cast<size_t>(idx) >= droppedItems.size()) return ItemId::None;
+        ItemId want = droppedItems[idx].id;
+        if (addItem(want)) {
+            droppedItems.erase(droppedItems.begin() + idx);
+            showToast(std::string("PICKED UP ") + getItemDef(want).name, 1.8f);
+            return want;
+        }
+        // Pack full: swap with currently held hand slot right in place inside the suitcase!
+        ItemId prev = slots[activeSlot];
+        if (prev == ItemId::Lantern) lanternOn = false;
+        slots[activeSlot] = want;
+        droppedItems[idx].id = prev;
+        droppedItems[idx].popTimer = 0.18f;
+        recomputeWeight();
+        showToast(std::string("SWAPPED FOR ") + getItemDef(want).name, 1.8f);
+        return want;
+    }
+
     // Swap active hotbar slot with backpack slot idx (0..3)
     bool swapWithBackpack(int bpIdx) {
         if (!hasBackpack || bpIdx < 0 || bpIdx >= 4) return false;
@@ -462,7 +572,7 @@ struct SurvivalState {
             slots[activeSlot] = ItemId::None;
             if (dropped == ItemId::Lantern) lanternOn = false;
             recomputeWeight();
-            droppedItems.push_back({dropPos, dropped, static_cast<float>(droppedItems.size()) * 1.3f});
+            droppedItems.push_back({dropPos, dropped, static_cast<float>(droppedItems.size()) * 1.3f, 0.20f});
             showToast(std::string("DROPPED ") + getItemDef(dropped).name, 1.8f);
         }
         return dropped;
@@ -704,10 +814,13 @@ struct SurvivalState {
             baseStamina = std::min(maxStamina(), baseStamina + 0.45f * dt);
         }
 
-        // Update burning flares
+        // Update burning flares & item pop-out settle timers
         for (size_t i = flares.size(); i > 0; --i) {
             flares[i - 1].timeLeft -= dt;
             if (flares[i - 1].timeLeft <= 0.0f) flares.erase(flares.begin() + (i - 1));
+        }
+        for (auto& di : droppedItems) {
+            if (di.popTimer > 0.0f) di.popTimer = std::max(0.0f, di.popTimer - dt);
         }
 
         if (summitReached) return false;

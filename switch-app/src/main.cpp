@@ -870,6 +870,125 @@ void syncSceneAudio(App& app) {
     }
 }
 
+void applyLuggageLidPose(App& app, game::LuggageState& lug) {
+    if (lug.lidParts.empty()) return;
+    float t = std::clamp(lug.openAnim, 0.0f, 1.0f);
+    // Smooth ease-out-back lid swing up to ~104 deg wide open
+    float inv = 1.0f - t;
+    float eased = 1.0f - inv * inv * inv;
+    if (t > 0.0f && t < 1.0f) eased += 0.06f * std::sin(t * 3.14159265f);
+    float angle = eased * 1.82f;
+    for (const auto& lp : lug.lidParts) {
+        if (lp.instIdx >= app.scene.instances.size()) continue;
+        m3d::Mat4 rotM = game::makeHingeRotatedMat(lp.origMat, lug.hingePivot, lug.hingeAxis, angle);
+        std::memcpy(app.scene.instances[lp.instIdx].world_mat, rotM.m, 64);
+    }
+}
+
+void bindLuggageLids(App& app) {
+    int boundCount = 0;
+    for (auto& lug : app.world.luggage) {
+        lug.lidParts.clear();
+        lug.trayCenter = {lug.pos.x, lug.pos.y + 0.35f, lug.pos.z};
+        lug.hingeAxis = {1.0f, 0.0f, 0.0f};
+        lug.hingePivot = lug.pos;
+
+        // Collect scene instances belonging to this suitcase (shells + latches within 1.35m)
+        struct Cand { uint32_t idx; float cx, cy, cz, sx, sy, sz, minY, maxY; bool isShell; };
+        std::vector<Cand> cands;
+        float minShellY = 1e9f;
+        float bottomMaxY = lug.pos.y + 0.25f;
+        float bottomCx = lug.pos.x, bottomCz = lug.pos.z;
+        int bottomCnt = 0;
+
+        for (uint32_t k = 0; k < app.scene.instances.size(); ++k) {
+            const auto& inst = app.scene.instances[k];
+            float cx = 0.5f * (inst.world_aabb_min[0] + inst.world_aabb_max[0]);
+            float cy = 0.5f * (inst.world_aabb_min[1] + inst.world_aabb_max[1]);
+            float cz = 0.5f * (inst.world_aabb_min[2] + inst.world_aabb_max[2]);
+            float dx = cx - lug.pos.x, dy = cy - lug.pos.y, dz = cz - lug.pos.z;
+            if (dx * dx + dy * dy + dz * dz > 1.35f * 1.35f) continue;
+            float sx = inst.world_aabb_max[0] - inst.world_aabb_min[0];
+            float sy = inst.world_aabb_max[1] - inst.world_aabb_min[1];
+            float sz = inst.world_aabb_max[2] - inst.world_aabb_min[2];
+            float maxXZ = std::max(sx, sz);
+            if (maxXZ > 3.6f || sy > 1.4f) continue; // skip rocks/ground
+            bool isShell = (maxXZ >= 1.25f);
+            if (isShell && cy < minShellY) minShellY = cy;
+            cands.push_back({k, cx, cy, cz, sx, sy, sz, inst.world_aabb_min[1], inst.world_aabb_max[1], isShell});
+        }
+        if (minShellY > 1e8f) continue;
+
+        float lidCx = 0.0f, lidCy = 0.0f, lidCz = 0.0f;
+        float lidSx = 0.0f, lidSy = 0.0f, lidSz = 0.0f;
+        int lidShellCnt = 0;
+        uint32_t firstLidIdx = UINT32_MAX;
+
+        for (const auto& c : cands) {
+            if (c.cy > minShellY + 0.14f) {
+                game::LuggageLidPart part{};
+                part.instIdx = c.idx;
+                std::memcpy(part.origMat, app.scene.instances[c.idx].world_mat, 64);
+                // Expand lid AABB to cover full 104-deg open swing so frustum culling never clips the raised lid
+                auto& inst = app.scene.instances[c.idx];
+                inst.world_aabb_min[0] -= 1.2f; inst.world_aabb_max[0] += 1.2f;
+                inst.world_aabb_max[1] += 1.8f;
+                inst.world_aabb_min[2] -= 1.2f; inst.world_aabb_max[2] += 1.2f;
+                lug.lidParts.push_back(part);
+                if (c.isShell) {
+                    lidCx += c.cx; lidCy += c.cy; lidCz += c.cz;
+                    lidSx = std::max(lidSx, c.sx); lidSy = std::max(lidSy, c.sy); lidSz = std::max(lidSz, c.sz);
+                    if (firstLidIdx == UINT32_MAX) firstLidIdx = c.idx;
+                    lidShellCnt++;
+                }
+            } else if (c.isShell) {
+                bottomCx += c.cx; bottomCz += c.cz;
+                bottomMaxY = std::max(bottomMaxY, c.maxY);
+                bottomCnt++;
+            }
+        }
+        if (lidShellCnt == 0 || firstLidIdx == UINT32_MAX) {
+            lug.lidParts.clear();
+            continue;
+        }
+        lidCx /= lidShellCnt; lidCy /= lidShellCnt; lidCz /= lidShellCnt;
+        if (bottomCnt > 0) {
+            bottomCx = (bottomCx - lug.pos.x) / bottomCnt;
+            bottomCz = (bottomCz - lug.pos.z) / bottomCnt;
+        }
+        lug.trayCenter = {bottomCx, bottomMaxY - 0.08f, bottomCz};
+
+        // Extract horizontal orientation from lid's world_mat so hinge sits cleanly along back long edge!
+        const float* wm = app.scene.instances[firstLidIdx].world_mat;
+        m3d::Vec3 axX = {wm[0], 0.0f, wm[2]};
+        m3d::Vec3 axZ = {wm[8], 0.0f, wm[10]};
+        float lenX = std::sqrt(axX.x * axX.x + axX.z * axX.z);
+        float lenZ = std::sqrt(axZ.x * axZ.x + axZ.z * axZ.z);
+        axX = (lenX > 1e-4f) ? m3d::Vec3{axX.x / lenX, 0.0f, axX.z / lenX} : m3d::Vec3{1.0f, 0.0f, 0.0f};
+        axZ = (lenZ > 1e-4f) ? m3d::Vec3{axZ.x / lenZ, 0.0f, axZ.z / lenZ} : m3d::Vec3{0.0f, 0.0f, 1.0f};
+
+        // Hinge runs along long horizontal axis; pivot sits along the shorter horizontal edge
+        m3d::Vec3 backDir = (lidSx >= lidSz) ? axZ : axX;
+        m3d::Vec3 hingeAx = (lidSx >= lidSz) ? axX : axZ;
+        float halfShort = 0.42f * std::min(lidSx, lidSz);
+        m3d::Vec3 lidCenter = {lidCx, lidCy, lidCz};
+        lug.hingePivot = {lidCx - backDir.x * halfShort, lidCy - lidSy * 0.25f, lidCz - backDir.z * halfShort};
+        // Guarantee positive angle swings the lid UPWARD (+Y) and BACK away from the suitcase tray!
+        if (m3d::cross(hingeAx, lidCenter - lug.hingePivot).y < 0.0f) {
+            hingeAx = hingeAx * -1.0f;
+        }
+        lug.hingeAxis = hingeAx;
+        if (lug.opened) {
+            lug.openAnim = 1.0f;
+            applyLuggageLidPose(app, lug);
+        }
+        boundCount++;
+    }
+    char lbuf[96];
+    std::snprintf(lbuf, sizeof(lbuf), "[WORLD] bound %d/%zu real 3D suitcase lids", boundCount, app.world.luggage.size());
+    writeLogLine(lbuf);
+}
+
 void executePendingSceneLoad(App& app) {
     bool ok = false;
     if (app.pendingScene == SceneKind::Title) {
@@ -905,6 +1024,7 @@ void executePendingSceneLoad(App& app) {
         } else {
             app.survival.resetForRun(app.player.currentAscent, app.player.feetPos);
         }
+        bindLuggageLids(app);
         app.prevPassOutActive = false;
         app.wasGrounded = true;
         app.preLandVelY = 0.0f;
@@ -1319,19 +1439,23 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
             }
         }
 
-        // Context interact [A]: Dropped Item / Campfire / Luggage / Placed Piton / Summit
+        // Smoothly animate any opening 3D suitcase lids
+        for (auto& lug : app.world.luggage) {
+            if (lug.opened && lug.openAnim < 1.0f) {
+                lug.openAnim = std::min(1.0f, lug.openAnim + dt / 0.42f);
+                applyLuggageLidPose(app, lug);
+            }
+        }
+        // Aimed 3D item picker (crosshair ray onto items resting inside open suitcases or on ground)
+        m3d::Vec3 eyePos = {p.feetPos.x, p.feetPos.y + (p.crouching ? 1.05f : 1.52f), p.feetPos.z};
+        app.survival.nearDroppedIdx = app.survival.pickAimedItem(eyePos, camForward);
+
+        // Context interact [A]: Aimed 3D Item / Campfire / Open Luggage / Placed Piton / Summit
         if (kDown & HidNpadButton_A) {
             if (app.survival.nearDroppedIdx >= 0 && static_cast<size_t>(app.survival.nearDroppedIdx) < app.survival.droppedItems.size()) {
-                game::ItemId item = app.survival.droppedItems[app.survival.nearDroppedIdx].id;
-                if (app.survival.addItem(item)) {
-                    app.survival.droppedItems.erase(app.survival.droppedItems.begin() + app.survival.nearDroppedIdx);
-                    app.survival.nearDroppedIdx = -1;
-                    app.survival.showToast(std::string("PICKED UP ") + game::getItemDef(item).name, 1.8f);
-                    app.audio.playSfx(audio::kSfxItemEquip, 0.85f);
-                } else {
-                    app.survival.showToast("PACK FULL! PRESS [X] TO DROP", 2.0f);
-                    app.audio.playSfx(audio::kSfxUiHover, 0.7f, 0.75f);
-                }
+                app.survival.takeOrSwapDroppedItem(app.survival.nearDroppedIdx);
+                app.survival.nearDroppedIdx = -1;
+                app.audio.playSfx(audio::kSfxItemEquip, 0.85f);
                 return;
             } else if (app.survival.nearCampfireIdx >= 0) {
                 auto& cf = app.world.campfires[app.survival.nearCampfireIdx];
@@ -1357,15 +1481,10 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
                 return;
             } else if (app.survival.nearLuggageIdx >= 0) {
                 auto& lug = app.world.luggage[app.survival.nearLuggageIdx];
-                game::ItemId loot = game::SurvivalState::rollLuggageLoot(lug.kind, lug.seed);
-                if (app.survival.addItem(loot)) {
-                    lug.opened = true;
-                    app.survival.luggageOpened++;
-                    app.survival.showToast(std::string("FOUND ") + game::getItemDef(loot).name + "!", 2.4f);
+                if (!lug.opened) {
+                    app.survival.openLuggageAndSpawn(lug);
+                    applyLuggageLidPose(app, lug);
                     app.audio.playSfx(audio::kSfxLuggageOpen, 0.90f);
-                } else {
-                    app.survival.showToast("PACK FULL! PRESS [D-PAD DOWN] OR [X]", 2.2f);
-                    app.audio.playSfx(audio::kSfxUiHover, 0.8f, 0.75f);
                 }
                 return;
             } else if (app.survival.nearPitonIdx >= 0 && p.climbing) {
@@ -1711,8 +1830,12 @@ void buildUI(App& app) {
             } else if (app.player.nearPassport) {
                 prompt = "[A] SCOUT PASSPORT & BADGES";
             } else if (isLevel0 && app.survival.nearDroppedIdx >= 0 && static_cast<size_t>(app.survival.nearDroppedIdx) < app.survival.droppedItems.size()) {
-                std::snprintf(dynPrompt, sizeof(dynPrompt), "[A] PICK UP %s",
-                              game::getItemDef(app.survival.droppedItems[app.survival.nearDroppedIdx].id).name);
+                const char* iname = game::getItemDef(app.survival.droppedItems[app.survival.nearDroppedIdx].id).name;
+                if (app.survival.hasSpaceForItem()) {
+                    std::snprintf(dynPrompt, sizeof(dynPrompt), "[A] PICK UP %s", iname);
+                } else {
+                    std::snprintf(dynPrompt, sizeof(dynPrompt), "[A] SWAP FOR %s", iname);
+                }
                 prompt = dynPrompt;
             } else if (isLevel0 && app.survival.nearCampfireIdx >= 0) {
                 const auto& cf = app.world.campfires[app.survival.nearCampfireIdx];
@@ -2354,6 +2477,8 @@ void renderFrame(App& app, float dt) {
             float hy = 0.5f * (inst.world_aabb_max[1] - inst.world_aabb_min[1]);
             float hz = 0.5f * (inst.world_aabb_max[2] - inst.world_aabb_min[2]);
             if (hx < 0.75f && hy < 0.75f && hz < 0.75f) return;
+            // Skip low ground grass clumps from casting shadows (eliminates moving grass self-shadow acne while keeping tall palm tree shadows!)
+            if ((mat.flags & pksc::kMatFlagAlphaClip) && hy < 1.35f) return;
             m3d::Vec3 rel = c - snappedTarget;
             float rx = hx * std::fabs(lightRight.x) + hy * std::fabs(lightRight.y) + hz * std::fabs(lightRight.z);
             float ry = hx * std::fabs(lightUp.x)    + hy * std::fabs(lightUp.y)    + hz * std::fabs(lightUp.z);
@@ -2711,13 +2836,20 @@ void renderFrame(App& app, float dt) {
                         drawFx(fx::WorldFxMeshes::makeTRS({fl.pos.x + std::sin(t + s) * 0.3f, fl.pos.y + 0.8f + ph * 5.5f, fl.pos.z}, t, {0.35f + ph * 0.8f, 0.35f + ph * 0.6f, 0.35f + ph * 0.8f}), 0.92f, 0.24f, 0.20f, true, false);
                     }
                 }
-                // 3D Dropped Ground Items (real 3D PEAK meshes bobbing & rotating!)
-                for (const auto& di : app.survival.droppedItems) {
+                // Physical 3D World Items (resting inside open suitcases or on ground; pop-out arc when lid opens, highlight when aimed!)
+                for (size_t diIdx = 0; diIdx < app.survival.droppedItems.size(); ++diIdx) {
+                    const auto& di = app.survival.droppedItems[diIdx];
                     const auto& def = game::getItemDef(di.id);
-                    float by = di.pos.y + 0.22f + 0.07f * std::sin(t * 3.0f + di.bobPhase);
-                    m3d::Mat4 dm = fx::WorldFxMeshes::makeTRS({di.pos.x, by, di.pos.z}, t * 1.4f + di.bobPhase, {0.42f, 0.42f, 0.42f});
-                    if (!drawRealItem(static_cast<uint32_t>(di.id), dm, def.color[0], def.color[1], def.color[2], false)) {
-                        drawFx(fx::WorldFxMeshes::makeTRS({di.pos.x, by, di.pos.z}, t * 1.4f + di.bobPhase, {0.36f, 0.28f, 0.36f}), def.color[0], def.color[1], def.color[2], false, false);
+                    bool aimed = (static_cast<int>(diIdx) == app.survival.nearDroppedIdx);
+                    float popArc = (di.popTimer > 0.0f) ? (std::sin((di.popTimer / 0.36f) * 3.14159265f) * 0.32f) : 0.0f;
+                    float sc = aimed ? 0.48f : 0.42f;
+                    float by = di.pos.y + 0.16f + popArc;
+                    float cr = aimed ? std::min(1.0f, def.color[0] * 1.35f + 0.12f) : def.color[0];
+                    float cg = aimed ? std::min(1.0f, def.color[1] * 1.35f + 0.12f) : def.color[1];
+                    float cb = aimed ? std::min(1.0f, def.color[2] * 1.35f + 0.12f) : def.color[2];
+                    m3d::Mat4 dm = fx::WorldFxMeshes::makeTRS({di.pos.x, by, di.pos.z}, di.restYaw, {sc, sc, sc});
+                    if (!drawRealItem(static_cast<uint32_t>(di.id), dm, cr, cg, cb, false)) {
+                        drawFx(fx::WorldFxMeshes::makeTRS({di.pos.x, by, di.pos.z}, di.restYaw, {sc * 0.85f, sc * 0.65f, sc * 0.85f}), cr, cg, cb, false, false);
                     }
                 }
                 // Summit Peak Rescue Beacon (visible gold-crimson diamond pillar at the summit!)

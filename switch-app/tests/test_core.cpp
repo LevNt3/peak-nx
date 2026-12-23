@@ -51,7 +51,12 @@ int main() {
     // 3. Gameplay: afflictions, fall damage, extra stamina, backpack swap, ropes, dropped items, point light, summit win
     game::WorldData world;
     world.initFallbackBiomes();
-    world.luggage.push_back({{10.0f, 2.0f, 0.0f}, 0, 12345u, false});
+    {
+        game::LuggageState l0{};
+        l0.pos = {10.0f, 2.0f, 0.0f}; l0.kind = 1; l0.seed = 12345u;
+        l0.trayCenter = {10.0f, 2.35f, 0.0f}; l0.hingeAxis = {1.0f, 0.0f, 0.0f};
+        world.luggage.push_back(std::move(l0));
+    }
     world.campfires.push_back({{0.0f, 308.0f, 0.0f}, 1, false});
     world.peakPos = {0.0f, 1050.0f, 100.0f};
 
@@ -68,6 +73,27 @@ int main() {
     // Dropped item & pickup test
     assert(s.dropActiveItem({2.0f, 2.0f, 0.0f}) == game::ItemId::Bandage);
     assert(s.slots[1] == game::ItemId::None && s.droppedItems.size() == 1);
+
+    // Real Luggage open -> spawns 3 physical 3D items inside suitcase (no auto-give!) + crosshair aim-to-pick + hinge rotation
+    {
+        size_t beforeItems = s.droppedItems.size();
+        int spawned = s.openLuggageAndSpawn(world.luggage[0]);
+        assert(spawned == 3 && world.luggage[0].opened && s.droppedItems.size() == beforeItems + 3);
+        // Aiming directly at spawned item #2 picks that exact item!
+        m3d::Vec3 targetPos = s.droppedItems[beforeItems + 2].pos;
+        m3d::Vec3 eye = {targetPos.x, targetPos.y + 1.0f, targetPos.z - 1.5f};
+        m3d::Vec3 fwd = m3d::normalize(targetPos - eye);
+        int aimed = s.pickAimedItem(eye, fwd);
+        assert(aimed == static_cast<int>(beforeItems + 2));
+        // Hinge rotation swings lid center upward (+Y) around back hinge
+        m3d::Mat4 idM = m3d::Mat4::identity();
+        idM.m[12] = 0.0f; idM.m[13] = 1.0f; idM.m[14] = 1.0f;
+        m3d::Vec3 piv{0.0f, 1.0f, 0.0f};
+        m3d::Vec3 ax{-1.0f, 0.0f, 0.0f};
+        if (m3d::cross(ax, m3d::Vec3{0.0f, 0.0f, 1.0f}).y < 0.0f) ax = ax * -1.0f;
+        m3d::Mat4 swung = game::makeHingeRotatedMat(idM.m, piv, ax, 1.5707963f);
+        assert(swung.m[13] > 1.95f && std::fabs(swung.m[14]) < 0.05f);
+    }
 
     // Rope deployment & climb efficiency proximity test
     s.activeSlot = 2;
@@ -140,7 +166,11 @@ int main() {
 
         game::WorldData w2;
         w2.initFallbackBiomes();
-        w2.luggage.push_back({{10.0f, 2.0f, 0.0f}, 0, 12345u, false});
+        {
+            game::LuggageState l0{};
+            l0.pos = {10.0f, 2.0f, 0.0f}; l0.kind = 1; l0.seed = 12345u;
+            w2.luggage.push_back(std::move(l0));
+        }
         w2.campfires.push_back({{0.0f, 308.0f, 0.0f}, 1, false});
         game::SurvivalState s2;
         int outIsl = 0, outAsc = 0;

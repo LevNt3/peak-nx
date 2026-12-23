@@ -120,8 +120,10 @@ void main()
 {
     vec3 viewDir = normalize(uEyePos.xyz - inWorldPos);
     vec3 n = normalize(inWorldNormal);
-    // Only flip normals for double-sided alpha-cutout foliage / transparent sheets (never flip solid CW meshes!)
-    if ((uFlags.y & 3u) != 0u && dot(n, viewDir) < 0.0)
+    bool isFoliage = ((uFlags.y & 1u) != 0u);
+    // Flip normals only for non-foliage transparent sheets; foliage uses view-independent upward shading below
+    // so thin grass/leaf cards never snap dark/bright as the player walks around them!
+    if (!isFoliage && (uFlags.y & 2u) != 0u && dot(n, viewDir) < 0.0)
         n = -n;
 
     float time = uSunDir.w;
@@ -140,7 +142,7 @@ void main()
         }
     }
 
-    if ((uFlags.y & 1u) != 0u) {
+    if (isFoliage) {
         float cut = (uFlags.x != 0u) ? tex.a : uBaseColor.a;
         if (cut < 0.45)
             discard;
@@ -151,16 +153,25 @@ void main()
     vec3 texLin = srgbToLinear(tex.rgb);
     float mask = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
 
-    // Screen-space micro-bump from texture gradient for chiseled rock/bark/sand surface detail
-    vec3 dpdx = dFdx(inWorldPos);
-    vec3 dpdy = dFdy(inWorldPos);
-    float dmdx = dFdx(mask);
-    float dmdy = dFdy(mask);
-    float bumpStr = ((uFlags.y & 8u) != 0u) ? 0.36 : 0.12;
-    if ((uFlags.y & 32u) != 0u) bumpStr = 0.28;
-    vec3 surfGrad = cross(dpdy, n) * dmdx + cross(n, dpdx) * dmdy;
-    float gradLen = length(surfGrad);
-    vec3 bumpN = (gradLen > 1e-5) ? normalize(n - (surfGrad / max(gradLen, 0.04)) * (bumpStr * min(gradLen, 0.38))) : n;
+    // Screen-space micro-bump from texture gradient for chiseled rock/bark/sand (skip on alpha-cutout foliage!)
+    vec3 bumpN = n;
+    if (isFoliage) {
+        // View-independent upward-biased foliage normal matching Unity GD/FoliageGD
+        vec3 upN = (n.y < 0.0) ? -n : n;
+        bumpN = normalize(mix(upN, vec3(0.0, 1.0, 0.0), 0.68));
+    } else {
+        vec3 dpdx = dFdx(inWorldPos);
+        vec3 dpdy = dFdy(inWorldPos);
+        float dmdx = dFdx(mask);
+        float dmdy = dFdy(mask);
+        float bumpStr = ((uFlags.y & 8u) != 0u) ? 0.36 : 0.12;
+        if ((uFlags.y & 32u) != 0u) bumpStr = 0.28;
+        vec3 surfGrad = cross(dpdy, n) * dmdx + cross(n, dpdx) * dmdy;
+        float gradLen = length(surfGrad);
+        if (gradLen > 1e-5) {
+            bumpN = normalize(n - (surfGrad / max(gradLen, 0.04)) * (bumpStr * min(gradLen, 0.38)));
+        }
+    }
 
     vec4 albedo;
     if ((uFlags.y & 32u) != 0u) {
@@ -188,15 +199,15 @@ void main()
 
     vec3 sunDir = normalize(uSunDir.xyz);
     float rawNdl = dot(bumpN, sunDir);
-    float shadow = ((uFlags.y & 32u) != 0u) ? 1.0 : sampleShadowPCF(outLightPos, max(rawNdl, 0.0));
+    float shadow = ((uFlags.y & 32u) != 0u) ? 1.0 : sampleShadowPCF(outLightPos, isFoliage ? 0.55 : max(rawNdl, 0.0));
 
-    // Subtle screen-space normal curvature crevice darkening for stylized rock facets
-    float curv = clamp(length(dFdx(n)) + length(dFdy(n)), 0.0, 1.0);
-    float facetAO = 1.0 - curv * 0.14;
+    // Subtle screen-space normal curvature crevice darkening for stylized rock facets (skip on foliage)
+    float facetAO = isFoliage ? 1.0 : (1.0 - clamp(length(dFdx(n)) + length(dFdy(n)), 0.0, 1.0) * 0.14);
 
     // Dynamic PEAK Biome & Day/Night lighting
-    bool isFoliage = ((uFlags.y & 1u) != 0u);
-    float sunRamp = smoothstep(-0.08, 0.30, rawNdl) * (0.42 + 0.58 * max(rawNdl, 0.0));
+    float sunRamp = isFoliage
+        ? (0.38 + 0.62 * smoothstep(-0.25, 0.55, rawNdl))
+        : (smoothstep(-0.08, 0.30, rawNdl) * (0.42 + 0.58 * max(rawNdl, 0.0)));
     float hemi = bumpN.y * 0.5 + 0.5;
     vec3 skyAmb = uAmbSky.rgb;
     vec3 gndAmb = uAmbSky.rgb * vec3(0.82, 0.60, 0.42);
@@ -206,8 +217,8 @@ void main()
     // Warm sunlit translucency on foliage (palm fronds & beach grass glow naturally)
     vec3 sss = vec3(0.0);
     if (isFoliage) {
-        float backLit = pow(max(dot(-viewDir, sunDir), 0.0), 2.5) * 0.45 + max(-rawNdl, 0.0) * 0.22;
-        sss = albedo.rgb * vec3(1.15, 1.05, 0.65) * backLit * (0.45 + 0.55 * shadow);
+        float backLit = pow(max(dot(-viewDir, sunDir), 0.0), 2.5) * 0.32 + 0.14;
+        sss = albedo.rgb * vec3(1.12, 1.04, 0.68) * backLit * (0.50 + 0.50 * shadow);
     }
 
     // Crisp sun specular highlight (stronger on ocean water, subtle satin sheen on sand/props)
