@@ -148,9 +148,12 @@ struct ActiveFlare {
 
 struct HazardState {
     m3d::Vec3 pos;
-    uint32_t kind = 0; // pkwo::HazardKind
-    float radius = 1.8f;
-    float cooldown = 0.0f;
+    uint32_t kind = 0;        // pkwo::HazardKind
+    uint32_t statusType = 3;  // exact CharacterAfflictions.STATUSTYPE
+    float damage = 0.05f;     // exact serialized damage amount
+    float baseCooldown = 1.0f;// exact serialized cooldown (s)
+    float radius = 1.8f;      // world trigger radius (m)
+    float cooldown = 0.0f;    // live runtime cooldown timer
 };
 
 struct WorldData {
@@ -207,7 +210,7 @@ struct WorldData {
         pkwo::Header hdr{};
         if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 ||
             std::memcmp(hdr.magic, "PKWO", 4) != 0 ||
-            (hdr.version != 1 && hdr.version != pkwo::kVersion)) {
+            (hdr.version < 1 || hdr.version > pkwo::kVersion)) {
             std::fclose(f);
             initFallbackBiomes();
             return false;
@@ -219,14 +222,28 @@ struct WorldData {
         if (hdr.campfire_count > 0) std::fread(cds.data(), sizeof(pkwo::CampfireDesc), hdr.campfire_count, f);
         biomes.resize(hdr.biome_count);
         if (hdr.biome_count > 0) std::fread(biomes.data(), sizeof(pkwo::BiomeDesc), hdr.biome_count, f);
-        if (hdr.version >= 2) {
+        if (hdr.version == 2) {
             pkwo::HazardTail ht{};
-            if (std::fread(&ht, sizeof(ht), 1, f) == 1 && ht.hazard_count > 0 && ht.hazard_count <= 1024) {
+            if (std::fread(&ht, sizeof(ht), 1, f) == 1 && ht.hazard_count > 0 && ht.hazard_count <= 2048) {
                 std::vector<pkwo::HazardDesc> hds(ht.hazard_count);
                 if (std::fread(hds.data(), sizeof(pkwo::HazardDesc), ht.hazard_count, f) == ht.hazard_count) {
                     hazards.reserve(hds.size());
                     for (const auto& h : hds) {
-                        hazards.push_back({{h.pos[0], h.pos[1], h.pos[2]}, h.kind, h.radius, 0.0f});
+                        uint32_t st = (h.kind == pkwo::kHazardGeyser) ? pkwo::kStatusHot : (h.kind == pkwo::kHazardSpikes ? pkwo::kStatusInjury : pkwo::kStatusPoison);
+                        float dmg = (h.kind == pkwo::kHazardJellyfish) ? 0.05f : (h.kind == pkwo::kHazardGeyser ? 0.30f : 0.15f);
+                        float cd = (h.kind == pkwo::kHazardJellyfish) ? 3.0f : 1.0f;
+                        hazards.push_back({{h.pos[0], h.pos[1], h.pos[2]}, h.kind, st, dmg, cd, h.radius, 0.0f});
+                    }
+                }
+            }
+        } else if (hdr.version >= 3) {
+            pkwo::HazardTail ht{};
+            if (std::fread(&ht, sizeof(ht), 1, f) == 1 && ht.hazard_count > 0 && ht.hazard_count <= 2048) {
+                std::vector<pkwo::HazardDescV3> hds(ht.hazard_count);
+                if (std::fread(hds.data(), sizeof(pkwo::HazardDescV3), ht.hazard_count, f) == ht.hazard_count) {
+                    hazards.reserve(hds.size());
+                    for (const auto& h : hds) {
+                        hazards.push_back({{h.pos[0], h.pos[1], h.pos[2]}, h.kind, h.status_type, h.damage, h.cooldown, h.radius, 0.0f});
                     }
                 }
             }
@@ -300,6 +317,7 @@ struct SurvivalState {
     float weight = 0.0f;
     float extraStamina = 0.0f;
     float poisonCooldown = 0.0f;
+    float heatCooldown = 0.0f;
 
     // 3-slot PEAK hotbar (items 1..3) + Slot 4 Backpack (4 stow slots!)
     ItemId slots[3] = {ItemId::None, ItemId::None, ItemId::None};
@@ -354,6 +372,7 @@ struct SurvivalState {
         injury = hunger = cold = poison = heat = weight = 0.0f;
         extraStamina = 0.0f;
         poisonCooldown = 0.0f;
+        heatCooldown = 0.0f;
         slots[0] = (ascent < 4) ? ItemId::Flare : ItemId::None; // Ascent 4+: no starting flare!
         slots[1] = ItemId::TrailMix;
         slots[2] = ItemId::RopeSpool;
@@ -755,44 +774,74 @@ struct SurvivalState {
 
     enum class HazardHit {
         None,
-        PoisonSting,
+        JellyfishSlip,
+        UrchinSting,
+        PoisonSpore,
         SpikeHurt,
         GeyserLaunch,
+        ColdTouch,
+        BounceMushroom,
     };
 
-    HazardHit checkHazards(float dt, const m3d::Vec3& playerPos, WorldData& world) {
+    HazardHit checkHazards(float dt, const m3d::Vec3& playerPos, WorldData& world, m3d::Vec3& outPushDir) {
+        outPushDir = {0.0f, 0.0f, 0.0f};
         if (passOutTimer > 0.0f) return HazardHit::None;
         HazardHit hit = HazardHit::None;
-        const float ascMul = (currentAscent >= 6) ? 1.35f : (currentAscent < 0 ? 0.65f : 1.0f);
-        m3d::Vec3 body = {playerPos.x, playerPos.y + 0.75f, playerPos.z};
         for (auto& h : world.hazards) {
             if (h.cooldown > 0.0f) {
                 h.cooldown = std::max(0.0f, h.cooldown - dt);
                 continue;
             }
-            m3d::Vec3 d = body - h.pos;
+            // Check closest point on player's vertical capsule [feet..head] so flat Shore jellyfish
+            // under feet AND spiky urchins on ledges both trigger cleanly!
+            float py = std::clamp(h.pos.y, playerPos.y, playerPos.y + 1.45f);
+            m3d::Vec3 d = {playerPos.x - h.pos.x, py - h.pos.y, playerPos.z - h.pos.z};
             float r = std::max(1.0f, h.radius);
-            if (m3d::dot(d, d) > r * r) continue;
-            h.cooldown = 3.5f;
+            float d2 = m3d::dot(d, d);
+            if (d2 > r * r) continue;
+
+            h.cooldown = std::max(0.4f, h.baseCooldown);
+            float horizLen = std::sqrt(d.x * d.x + d.z * d.z);
+            outPushDir = (horizLen > 1e-4f) ? m3d::Vec3{d.x / horizLen, 0.0f, d.z / horizLen} : m3d::Vec3{0.0f, 0.0f, 1.0f};
+
+            // Apply exact serialized PEAK status type & damage amount from BuildPlayer-Level_N!
+            if (h.statusType == pkwo::kStatusPoison && h.damage > 0.0f) {
+                poison = std::clamp(poison + h.damage, 0.0f, 1.0f);
+                poisonCooldown = 30.0f; // Exact Character.prefab poisonReductionCooldown
+            } else if (h.statusType == pkwo::kStatusInjury && h.damage > 0.0f) {
+                injury = std::clamp(injury + h.damage, 0.0f, 1.0f);
+            } else if (h.statusType == pkwo::kStatusHot && h.damage > 0.0f) {
+                heat = std::clamp(heat + h.damage, 0.0f, 1.0f);
+                heatCooldown = 8.0f; // Exact Character.prefab hotReductionCooldown
+            } else if (h.statusType == pkwo::kStatusCold && h.damage > 0.0f) {
+                cold = std::clamp(cold + h.damage, 0.0f, 1.0f);
+            }
+
             if (h.kind == pkwo::kHazardJellyfish) {
-                poison = std::clamp(poison + 0.16f * ascMul, 0.0f, 1.0f);
-                hurtFlashTimer = 0.40f;
-                showToast("JELLYFISH STING! (+POISON)", 2.2f);
-                hit = HazardHit::PoisonSting;
+                hurtFlashTimer = 0.35f;
+                showToast("SLIPPED ON JELLYFISH! (+5% POISON)", 2.2f);
+                hit = HazardHit::JellyfishSlip;
+            } else if (h.kind == pkwo::kHazardSeaUrchin) {
+                hurtFlashTimer = 0.42f;
+                showToast("SEA URCHIN! (+10% POISON)", 2.2f);
+                hit = HazardHit::UrchinSting;
             } else if (h.kind == pkwo::kHazardPoisonSpore) {
-                poison = std::clamp(poison + 0.22f * ascMul, 0.0f, 1.0f);
-                hurtFlashTimer = 0.40f;
-                showToast("POISON SPORE CLOUD! (+POISON)", 2.2f);
-                hit = HazardHit::PoisonSting;
+                hurtFlashTimer = 0.42f;
+                showToast("POISON SPORE CLOUD! (+20% POISON)", 2.2f);
+                hit = HazardHit::PoisonSpore;
             } else if (h.kind == pkwo::kHazardGeyser) {
-                heat = std::clamp(heat + 0.10f * ascMul, 0.0f, 1.0f);
-                showToast("VOLCANIC GEYSER LAUNCH!", 2.0f);
+                hurtFlashTimer = 0.35f;
+                showToast("VOLCANIC GEYSER! (+30% HEAT)", 2.2f);
                 hit = HazardHit::GeyserLaunch;
             } else if (h.kind == pkwo::kHazardSpikes) {
-                injury = std::clamp(injury + 0.16f * ascMul, 0.0f, 1.0f);
                 hurtFlashTimer = 0.45f;
-                showToast("SPIKE TRAP! (+INJURY)", 2.2f);
+                showToast("THORNS / SPIKES! (+INJURY)", 2.2f);
                 hit = HazardHit::SpikeHurt;
+            } else if (h.kind == pkwo::kHazardColdRock) {
+                hit = HazardHit::ColdTouch;
+            } else if (h.kind == pkwo::kHazardBounceMush) {
+                showToast("BOUNCE MUSHROOM!", 1.5f);
+                hit = HazardHit::BounceMushroom;
             }
             break;
         }
@@ -806,8 +855,10 @@ struct SurvivalState {
         if (biomeBannerTimer > 0.0f) biomeBannerTimer = std::max(0.0f, biomeBannerTimer - dt);
         if (hurtFlashTimer > 0.0f) hurtFlashTimer = std::max(0.0f, hurtFlashTimer - dt);
         if (energyBoostTimer > 0.0f) energyBoostTimer = std::max(0.0f, energyBoostTimer - dt);
+        // Exact Character.prefab decay: 30s cooldown then 0.004/s for Poison; 8s cooldown then 0.013/s for Hot
         if (poisonCooldown > 0.0f) poisonCooldown = std::max(0.0f, poisonCooldown - dt);
-        else if (poison > 0.0f) poison = std::max(0.0f, poison - 0.012f * dt);
+        else if (poison > 0.0f) poison = std::max(0.0f, poison - 0.004f * dt);
+        if (heatCooldown > 0.0f) heatCooldown = std::max(0.0f, heatCooldown - dt);
 
         if (pitonRestTimer > 0.0f) {
             pitonRestTimer = std::max(0.0f, pitonRestTimer - dt);
@@ -850,7 +901,7 @@ struct SurvivalState {
         }
 
         float coldDelta = 0.0f;
-        float heatDelta = -0.025f;
+        float heatDelta = (heatCooldown > 0.0f) ? 0.0f : -0.013f; // Exact Character.prefab hotReductionPerSecond
         if (currentBiome >= 0 && currentBiome < static_cast<int>(world.biomes.size())) {
             const auto& b = world.biomes[currentBiome];
             coldDelta += b.cold_rate;

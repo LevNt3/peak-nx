@@ -1359,18 +1359,39 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
             return;
         }
 
-        // Real island hazards: Jellyfish, Poison Spore Mushrooms, Volcanic Geysers, Spike Traps
-        auto hhit = app.survival.checkHazards(dt, p.feetPos, app.world);
-        if (hhit == game::SurvivalState::HazardHit::PoisonSting || hhit == game::SurvivalState::HazardHit::SpikeHurt) {
-            app.audio.playSfx(audio::kSfxHazardSting, 0.90f);
+        // Exact serialized PEAK hazards: SlipperyJellyfish (0.05 Poison + slip), Sea Urchins (0.10 Poison + knockback),
+        // Thorns/Spikes (0.15 Injury), Volcanic Geysers (0.30 Hot + launch), Cold Rocks (0.01 Cold), Bounce Mushrooms!
+        m3d::Vec3 hazPush{};
+        auto hhit = app.survival.checkHazards(dt, p.feetPos, app.world, hazPush);
+        if (hhit == game::SurvivalState::HazardHit::JellyfishSlip) {
+            app.audio.playSfx(audio::kSfxHazardSting, 0.85f, 1.15f);
             p.climbing = false;
-            p.vel.y = std::max(p.vel.y, 4.4f);
+            p.grounded = false;
+            // SlipperyJellyfish.cs: upward hip launch + forward foot slip
+            p.vel.x = flatForward.x * 7.2f;
+            p.vel.z = flatForward.z * 7.2f;
+            p.vel.y = 6.5f;
+        } else if (hhit == game::SurvivalState::HazardHit::UrchinSting ||
+                   hhit == game::SurvivalState::HazardHit::PoisonSpore ||
+                   hhit == game::SurvivalState::HazardHit::SpikeHurt) {
+            app.audio.playSfx(audio::kSfxHazardSting, 0.92f);
+            p.climbing = false;
+            p.grounded = false;
+            p.vel.x = hazPush.x * 5.2f;
+            p.vel.z = hazPush.z * 5.2f;
+            p.vel.y = std::max(p.vel.y, 4.6f);
         } else if (hhit == game::SurvivalState::HazardHit::GeyserLaunch) {
             app.audio.playSfx(audio::kSfxCampfireIgnite, 0.65f, 1.35f);
             app.audio.playSfx(audio::kSfxJump, 0.85f, 0.72f);
             p.climbing = false;
             p.grounded = false;
             p.vel.y = 16.5f;
+        } else if (hhit == game::SurvivalState::HazardHit::BounceMushroom) {
+            app.audio.playSfx(audio::kSfxJump, 0.92f, 1.28f);
+            p.climbing = false;
+            p.grounded = false;
+            p.vel.y = 17.5f;
+            p.stamina = std::min(app.survival.maxStamina(), p.stamina + 0.10f);
         }
 
         // Subtle periodic campfire crackle when standing beside a lit campfire
@@ -1942,51 +1963,88 @@ void buildUI(App& app) {
             }
         }
 
-        // ---------- Real PEAK Stamina + Afflictions Bar (bottom-left, matching real game HUD!) ----------
-        float bx = 38.0f, by = 648.0f, bw = 396.0f, bh = 28.0f;
-        drawBlurPanel(app, bx - 4, by - 4, bw + 8, bh + 8, 0.08f, 0.09f, 0.11f, 0.52f);
-        u.drawOutlineByTag(pkui::kTagIconOutline, bx - 5, by - 5, bw + 10, bh + 10, 4.2f, 0.96f, 0.96f, 0.92f, 0.92f);
+        // ---------- Real PEAK Stamina + Afflictions Bar (hardware stencil-clipped capsule matching StaminaBar.cs!) ----------
+        if (app.overlay == Overlay::None) {
+            float bx = 38.0f, by = 648.0f, bw = 400.0f, bh = 28.0f;
+            float baseStam = std::clamp(app.player.stamina, 0.0f, 1.0f);
+            float maxStam = isLevel0 ? std::clamp(app.survival.maxStamina(), 0.0f, 1.0f) : 1.0f;
+            bool outPulse = (baseStam <= 0.01f) && (std::sin(app.stateTime * 10.0f) > 0.0f);
 
-        float baseStam = std::clamp(app.player.stamina, 0.0f, 1.0f);
-        float fillW = bw * baseStam;
-        float sr = (baseStam < 0.22f) ? 0.94f : (baseStam < 0.48f ? 0.95f : 0.34f);
-        float sg = (baseStam < 0.22f) ? 0.26f : (baseStam < 0.48f ? 0.80f : 0.88f);
-        float sb = (baseStam < 0.22f) ? 0.22f : 0.24f;
-        if (fillW > 2.0f) drawBlurPanel(app, bx, by, fillW, bh, sr, sg, sb, 0.98f);
+            // 1. Stamp inner rounded pill into hardware stencil (ref=1) using Scouts/UI SDF mask
+            u.curStencilMode = 1;
+            drawBlurPanel(app, bx, by, bw, bh,
+                          outPulse ? 0.45f : 0.09f, outPulse ? 0.12f : 0.10f, outPulse ? 0.12f : 0.12f, 0.72f);
 
-        if (isLevel0) {
-            // Golden Extra Stamina bar extending right after base stamina
-            float exW = bw * std::clamp(app.survival.extraStamina, 0.0f, std::max(0.0f, 1.0f - baseStam));
-            if (exW > 2.0f) drawBlurPanel(app, bx + fillW, by + 3, exW, bh - 6, 0.98f, 0.84f, 0.22f, 0.98f);
+            // 2. Draw crisp flush inner bars clipped strictly to the rounded capsule (zero 9-slice warping/gaps!)
+            u.curStencilMode = 2;
+            float maxW = bw * maxStam;
+            if (maxW > 1.0f) {
+                // Dark green-gray track showing current available max stamina cap
+                u.drawRect(bx, by, maxW, bh, 0.14f, 0.22f, 0.15f, 0.72f);
+            }
+            float fillW = bw * std::min(baseStam, maxStam);
+            if (fillW > 1.0f) {
+                // PEAK lime-green stamina bar with subtle glossy top highlight
+                u.drawRect(bx, by, fillW, bh, 0.32f, 0.88f, 0.22f, 0.98f);
+                u.drawRect(bx, by, fillW, 5.0f, 0.56f, 0.96f, 0.42f, 0.40f);
+            }
 
-            // Right-aligned colored Affliction segments + real PEAK status icons above active segments!
-            float curRight = bx + bw;
-            auto drawAffSeg = [&](float frac, float r, float g, float b, uint32_t iconTag) {
-                if (frac <= 0.005f) return;
-                float segW = std::min(curRight - bx, bw * frac);
-                if (segW < 2.0f) return;
-                float sx = curRight - segW;
-                drawBlurPanel(app, sx, by, segW, bh, r, g, b, 0.96f);
-                float icX = std::clamp(sx + segW * 0.5f - 11.0f, bx, bx + bw - 22.0f);
-                u.drawIconByTag(iconTag, icX, by - 26.0f, 22.0f, 22.0f, r, g, b, 0.98f);
-                curRight = sx;
-            };
-            drawAffSeg(app.survival.injury, 0.92f, 0.22f, 0.20f, pkui::kTagIconInjury);
-            drawAffSeg(app.survival.poison, 0.64f, 0.28f, 0.92f, pkui::kTagIconPoison);
-            drawAffSeg(app.survival.hunger, 0.95f, 0.72f, 0.14f, pkui::kTagIconHunger);
-            drawAffSeg(app.survival.heat,   0.98f, 0.46f, 0.14f, pkui::kTagIconHeat);
-            drawAffSeg(app.survival.cold,   0.32f, 0.74f, 0.98f, pkui::kTagIconCold);
-            drawAffSeg(app.survival.weight, 0.56f, 0.58f, 0.64f, pkui::kTagIconWeight);
-        }
+            // Right-aligned flush Affliction segments (stacked right-to-left with crisp 2px dividers, matching BarAffliction.cs)
+            struct AffDraw { float frac; float r, g, b; uint32_t iconTag; float segMidX; };
+            AffDraw affList[6] = {};
+            int affCount = 0;
+            if (isLevel0) {
+                float curRight = bx + bw;
+                auto pushAff = [&](float frac, float r, float g, float b, uint32_t iconTag) {
+                    if (frac <= 0.004f) return;
+                    float segW = std::min(curRight - bx, bw * frac);
+                    if (segW < 2.0f) return;
+                    float sx = curRight - segW;
+                    u.drawRect(sx, by, segW, bh, r, g, b, 0.98f);
+                    u.drawRect(sx, by, segW, 4.0f, std::min(1.0f, r + 0.18f), std::min(1.0f, g + 0.18f), std::min(1.0f, b + 0.18f), 0.30f);
+                    if (sx > bx + 1.0f) u.drawRect(sx, by, 2.0f, bh, 0.08f, 0.08f, 0.10f, 0.65f);
+                    affList[affCount++] = {frac, r, g, b, iconTag, sx + segW * 0.5f};
+                    curRight = sx;
+                };
+                pushAff(app.survival.injury, 0.92f, 0.22f, 0.20f, pkui::kTagIconInjury);
+                pushAff(app.survival.poison, 0.64f, 0.24f, 0.92f, pkui::kTagIconPoison);
+                pushAff(app.survival.hunger, 0.96f, 0.72f, 0.12f, pkui::kTagIconHunger);
+                pushAff(app.survival.heat,   0.98f, 0.44f, 0.12f, pkui::kTagIconHeat);
+                pushAff(app.survival.cold,   0.30f, 0.76f, 0.98f, pkui::kTagIconCold);
+                pushAff(app.survival.weight, 0.54f, 0.56f, 0.62f, pkui::kTagIconWeight);
+            }
 
-        if (app.player.flyMode) {
-            u.drawTextSimple(bx, by - 26, 220, 24, 17.0f, 1, "FREE-FLY [R3]", 0.95f, 0.92f, 0.75f, 0.95f);
-        } else if (isLevel0 && app.survival.pitonRestTimer > 0.0f) {
-            u.drawTextSimple(bx, by - 26, 260, 24, 17.0f, 1, "PITON RESTING", 0.98f, 0.92f, 0.55f, 0.98f);
-        } else if (app.player.climbing) {
-            const char* ctxt = (isLevel0 && app.survival.onRope) ? "ROPE CLIMB (3x EFFICIENCY)" :
-                ((baseStam + (isLevel0 ? app.survival.extraStamina : 0.0f)) <= 0.02f ? "SLIPPING!" : "CLIMBING");
-            u.drawTextSimple(bx, by - 26, 280, 24, 17.0f, 1, ctxt, 0.95f, 0.92f, 0.75f, 0.95f);
+            // 3. Unclip stencil, draw crisp PEAK white capsule outline + non-overlapping affliction icons + separate golden Extra Stamina pill!
+            u.curStencilMode = 0;
+            u.drawOutlineByTag(pkui::kTagIconOutline, bx - 4, by - 4, bw + 8, bh + 8, 4.2f, 0.96f, 0.96f, 0.92f, 0.95f);
+
+            // Space affliction icons >=24px apart so adjacent narrow statuses (e.g. Weight + Hunger) never overlap!
+            float maxIconRight = bx + bw - 12.0f;
+            for (int i = 0; i < affCount; ++i) {
+                float cx = std::min(affList[i].segMidX, maxIconRight);
+                cx = std::max(cx, bx + 12.0f);
+                u.drawIconByTag(affList[i].iconTag, cx - 11.0f, by - 27.0f, 22.0f, 22.0f,
+                                affList[i].r, affList[i].g, affList[i].b, 0.98f);
+                maxIconRight = cx - 24.0f;
+            }
+
+            // Golden Extra Stamina bar (separate rounded pill to the right of main bar, matching StaminaBar.cs extraBar!)
+            if (isLevel0 && app.survival.extraStamina > 0.005f) {
+                float exW = std::max(18.0f, bw * std::clamp(app.survival.extraStamina, 0.0f, 1.0f) * 0.55f);
+                float exX = bx + bw + 14.0f;
+                drawBlurPanel(app, exX, by + 2, exW, bh - 4, 0.98f, 0.84f, 0.18f, 0.98f);
+                u.drawOutlineByTag(pkui::kTagIconOutline, exX - 3, by - 1, exW + 6, bh + 2, 4.5f, 0.98f, 0.96f, 0.88f, 0.94f);
+            }
+
+            if (app.player.flyMode) {
+                u.drawTextSimple(bx, by - 26, 220, 24, 17.0f, 1, "FREE-FLY [R3]", 0.95f, 0.92f, 0.75f, 0.95f);
+            } else if (isLevel0 && app.survival.pitonRestTimer > 0.0f) {
+                u.drawTextSimple(bx, by - 26, 260, 24, 17.0f, 1, "PITON RESTING", 0.98f, 0.92f, 0.55f, 0.98f);
+            } else if (app.player.climbing) {
+                const char* ctxt = (isLevel0 && app.survival.onRope) ? "ROPE CLIMB (3x EFFICIENCY)" :
+                    ((baseStam + (isLevel0 ? app.survival.extraStamina : 0.0f)) <= 0.02f ? "SLIPPING!" : "CLIMBING");
+                u.drawTextSimple(bx, by - 26, 280, 24, 17.0f, 1, ctxt, 0.95f, 0.92f, 0.75f, 0.95f);
+            }
         }
 
         // ---------- Real PEAK 3-Slot Hotbar + Slot 4 Backpack (bottom-right, matching real game HUD!) ----------

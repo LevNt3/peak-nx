@@ -129,14 +129,22 @@ int main() {
     s.computePointLight({2.0f, 308.0f, 0.0f}, world, 1.0f, ptPos, ptCol);
     assert(std::fabs(ptPos[0] - 2.0f) < 1e-3f && ptPos[3] > 18.0f);
 
-    // Real hazard contact tests (Jellyfish poison sting + Volcanic Geyser launch + cooldown)
-    world.hazards.push_back({{20.0f, 2.5f, 0.0f}, pkwo::kHazardJellyfish, 1.6f, 0.0f});
-    world.hazards.push_back({{30.0f, 2.5f, 0.0f}, pkwo::kHazardGeyser, 2.4f, 0.0f});
-    assert(s.checkHazards(0.1f, {20.0f, 2.0f, 0.0f}, world) == game::SurvivalState::HazardHit::PoisonSting);
-    assert(s.poison > 0.10f);
-    assert(s.checkHazards(0.1f, {20.0f, 2.0f, 0.0f}, world) == game::SurvivalState::HazardHit::None); // cooldown active
-    assert(s.checkHazards(0.1f, {30.0f, 2.0f, 0.0f}, world) == game::SurvivalState::HazardHit::GeyserLaunch);
-    assert(s.heat > 0.05f);
+    // Exact serialized PEAK hazard contact tests:
+    // - SlipperyJellyfish: Poison 0.05, 3.0s cooldown
+    // - Purple Sea Urchin: Poison 0.10, 1.0s cooldown
+    // - Volcanic Geyser:   Hot 0.30, 3.0s cooldown
+    world.hazards.push_back({{20.0f, 2.0f, 0.0f}, pkwo::kHazardJellyfish, pkwo::kStatusPoison, 0.05f, 3.0f, 2.1f, 0.0f});
+    world.hazards.push_back({{25.0f, 2.0f, 0.0f}, pkwo::kHazardSeaUrchin, pkwo::kStatusPoison, 0.10f, 1.0f, 1.55f, 0.0f});
+    world.hazards.push_back({{30.0f, 2.5f, 0.0f}, pkwo::kHazardGeyser,    pkwo::kStatusHot,    0.30f, 3.0f, 2.4f, 0.0f});
+    m3d::Vec3 pushDir{};
+    s.poison = 0.0f; s.heat = 0.0f;
+    assert(s.checkHazards(0.1f, {20.0f, 2.0f, 0.0f}, world, pushDir) == game::SurvivalState::HazardHit::JellyfishSlip);
+    assert(std::fabs(s.poison - 0.05f) < 1e-4f);
+    assert(s.checkHazards(0.1f, {20.0f, 2.0f, 0.0f}, world, pushDir) == game::SurvivalState::HazardHit::None); // 3s cooldown active
+    assert(s.checkHazards(0.1f, {25.0f, 2.0f, 0.0f}, world, pushDir) == game::SurvivalState::HazardHit::UrchinSting);
+    assert(std::fabs(s.poison - 0.15f) < 1e-4f); // 0.05 + 0.10 exact!
+    assert(s.checkHazards(0.1f, {30.0f, 2.0f, 0.0f}, world, pushDir) == game::SurvivalState::HazardHit::GeyserLaunch);
+    assert(std::fabs(s.heat - 0.30f) < 1e-4f); // exact 0.30 Hot!
 
     // Biome transition + Alpine cold + Pass-out + Summit flare win
     bool passedOut = false;
@@ -194,17 +202,22 @@ int main() {
         std::printf("QUICKSAVE & PROFILE TEST OK\n");
     }
 
-    // 5. Real packed PKWO v2 verification if level0.pkwo exists
+    // 5. Real packed PKWO v3 verification if level0.pkwo exists
     {
         game::WorldData realWorld;
         if (realWorld.load("scratch/packed/level0.pkwo")) {
             assert(realWorld.luggage.size() >= 100);
             assert(realWorld.campfires.size() >= 3);
             assert(realWorld.biomes.size() == 5);
-            assert(!realWorld.hazards.empty());
-            std::printf("PKWO V2 TEST OK: %zu luggage, %zu campfires, %zu biomes, %zu hazards\n",
+            int jellies = 0, urchins = 0;
+            for (const auto& h : realWorld.hazards) {
+                if (h.kind == pkwo::kHazardJellyfish) { assert(std::fabs(h.damage - 0.05f) < 1e-4f); jellies++; }
+                if (h.kind == pkwo::kHazardSeaUrchin) { assert(std::fabs(h.damage - 0.10f) < 1e-4f); urchins++; }
+            }
+            assert(jellies >= 30 && urchins >= 40);
+            std::printf("PKWO V3 TEST OK: %zu luggage, %zu campfires, %zu biomes, %zu hazards (%d jellies, %d urchins)\n",
                         realWorld.luggage.size(), realWorld.campfires.size(),
-                        realWorld.biomes.size(), realWorld.hazards.size());
+                        realWorld.biomes.size(), realWorld.hazards.size(), jellies, urchins);
         }
     }
     // 6. Scale-invariant flat 16x16 collision grid stress test (scale = 0.005 FBX mesh, 4,000 tris!)
