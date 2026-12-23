@@ -3,6 +3,10 @@
 layout (location = 0) in vec3 inPos;
 layout (location = 1) in vec3 inNormal;
 layout (location = 2) in vec2 inUV;
+layout (location = 3) in vec4 inModel0;
+layout (location = 4) in vec4 inModel1;
+layout (location = 5) in vec4 inModel2;
+layout (location = 6) in vec4 inModel3;
 
 layout (std140, binding = 0) uniform FrameUBO {
     mat4 uViewProj;
@@ -13,7 +17,7 @@ layout (std140, binding = 0) uniform FrameUBO {
     vec4 uCamUp;    // xyz = up, w = tanHalfFov
     vec4 uCamFwd;   // xyz = fwd, w = fogStart
     vec4 uSkyTop;   // rgb = sRGB top sky, w = fogMul
-    vec4 uSkyMid;   // rgb = sRGB mid sky, w = unused
+    vec4 uSkyMid;   // rgb = sRGB mid sky, w = shadowScale
     vec4 uSkyHor;   // rgb = sRGB horizon sky, w = unused
     vec4 uSunCol;   // rgb = linear sun color, w = unused
     vec4 uAmbSky;   // rgb = linear sky ambient, w = unused
@@ -22,7 +26,6 @@ layout (std140, binding = 0) uniform FrameUBO {
 };
 
 layout (std140, binding = 1) uniform DrawUBO {
-    mat4 uModel;
     vec4 uBaseColor;
     vec4 uTopColor;
     vec4 uUvScale; // xy = uvScale (or triplanar scale)
@@ -36,7 +39,8 @@ layout (location = 3) out vec4 outLightPos;
 
 void main()
 {
-    vec4 worldPos = uModel * vec4(inPos, 1.0);
+    mat4 modelMat = mat4(inModel0, inModel1, inModel2, inModel3);
+    vec4 worldPos = modelMat * vec4(inPos, 1.0);
     float time = uSunDir.w;
     // Gentle tropical wind sway on alpha-cutout palm fronds & shore beach grass
     if ((uFlags.y & 1u) != 0u) {
@@ -53,7 +57,7 @@ void main()
     }
     gl_Position = uViewProj * worldPos;
     outWorldPos = worldPos.xyz;
-    mat3 m3 = mat3(uModel);
+    mat3 m3 = mat3(modelMat);
     float det = determinant(m3);
     mat3 nMat = (abs(det) > 1e-6) ? transpose(inverse(m3)) : m3;
     outWorldNormal = normalize(nMat * inNormal);

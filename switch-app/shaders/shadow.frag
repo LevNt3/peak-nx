@@ -3,7 +3,6 @@
 layout (location = 0) in vec2 inUV;
 
 layout (std140, binding = 1) uniform DrawUBO {
-    mat4 uModel;
     vec4 uBaseColor;
     vec4 uTopColor;
     vec4 uUvScale;

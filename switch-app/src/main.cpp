@@ -39,6 +39,7 @@ constexpr uint32_t kMaxSamplers = 2; // 0 = linear repeat, 1 = linear clamp-to-e
 constexpr uint32_t kSlotShadowMap = 63;
 constexpr uint32_t kSceneTexSlotBase = 64;
 constexpr uint32_t kShadowMapSize = 1536; // Sub-viewport: 0=OFF, 512=LOW, 1024=MED, 1536=HIGH
+constexpr uint32_t kMaxInstPerFrame = 32768; // 2 MiB per swapchain slot for GPU hardware instancing
 constexpr uint64_t kMaxImageVramBytes = 1536ULL * 1024ULL * 1024ULL;
 
 constexpr const char* kBaseDir = "sdmc:/switch/peak-nx";
@@ -78,7 +79,6 @@ struct alignas(16) FrameUBO {
 static_assert(sizeof(FrameUBO) <= 2 * DK_UNIFORM_BUF_ALIGNMENT);
 
 struct alignas(16) DrawUBO {
-    float model[16];
     float baseColor[4];
     float topColor[4];
     float uvScale[4];
@@ -230,6 +230,7 @@ struct App {
     DkMemBlock dynCmdMem[kFbNum] = {};
     DkCmdBuf dynCmd[kFbNum] = {};
     DkMemBlock uiVtxMem[kFbNum] = {};
+    DkMemBlock instMem[kFbNum] = {};
     DkFence frameFences[kFbNum] = {};
     bool fenceSubmitted[kFbNum] = {false, false};
 
@@ -307,6 +308,7 @@ struct App {
     float lastFps = 0.0f;
     float lastFrameMs = 0.0f;
     uint32_t lastDrawn = 0;
+    uint32_t lastDrawCalls = 0;
     uint32_t lastCulled = 0;
     uint64_t lastTris = 0;
 };
@@ -315,7 +317,7 @@ void logSnapshot(const App& app, const char* tag) {
     char buf[384];
     std::snprintf(
         buf, sizeof(buf),
-        "[%s] scene=%s cull=%d fps=%.1f ms=%.2f drawn=%u/%zu culled=%u tris=%llu gpu_mib=%.2f tex=%u(fail=%u)",
+        "[%s] scene=%s cull=%d fps=%.1f ms=%.2f drawn=%u/%zu calls=%u culled=%u tris=%llu gpu_mib=%.2f tex=%u(fail=%u)",
         tag,
         app.scene.name.c_str(),
         app.settings.frustumCull ? 1 : 0,
@@ -323,6 +325,7 @@ void logSnapshot(const App& app, const char* tag) {
         app.lastFrameMs,
         app.lastDrawn,
         app.scene.instances.size(),
+        app.lastDrawCalls,
         app.lastCulled,
         static_cast<unsigned long long>(app.lastTris),
         app.scene.gpuBytes / (1024.0 * 1024.0),
@@ -1023,6 +1026,7 @@ bool initGraphics(App& app) {
     if (!app.uploadCmd || !app.uploadCmdMem) return false;
 
     uint32_t uiVtxBytes = alignUp(ui::kMaxQuads * 6 * sizeof(ui::UiVertex), DK_MEMBLOCK_ALIGNMENT);
+    uint32_t instBytes = alignUp(kMaxInstPerFrame * 16 * sizeof(float), DK_MEMBLOCK_ALIGNMENT);
     for (uint32_t i = 0; i < kFbNum; ++i) {
         app.dynCmd[i] = dkCmdBufCreate(&cbm);
         dkMemBlockMakerDefaults(&mb, app.device, kDynCmdSliceSize);
@@ -1032,7 +1036,11 @@ bool initGraphics(App& app) {
         dkMemBlockMakerDefaults(&mb, app.device, uiVtxBytes);
         mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
         app.uiVtxMem[i] = dkMemBlockCreate(&mb);
-        if (!app.dynCmd[i] || !app.dynCmdMem[i] || !app.uiVtxMem[i]) return false;
+
+        dkMemBlockMakerDefaults(&mb, app.device, instBytes);
+        mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
+        app.instMem[i] = dkMemBlockCreate(&mb);
+        if (!app.dynCmd[i] || !app.dynCmdMem[i] || !app.uiVtxMem[i] || !app.instMem[i]) return false;
     }
 
     dkMemBlockMakerDefaults(&mb, app.device, 3 * DK_UNIFORM_BUF_ALIGNMENT);
@@ -1059,6 +1067,7 @@ void shutdownGraphics(App& app) {
     if (app.descMem) dkMemBlockDestroy(app.descMem);
     if (app.uboMem) dkMemBlockDestroy(app.uboMem);
     for (uint32_t i = 0; i < kFbNum; ++i) {
+        if (app.instMem[i]) dkMemBlockDestroy(app.instMem[i]);
         if (app.uiVtxMem[i]) dkMemBlockDestroy(app.uiVtxMem[i]);
         if (app.dynCmd[i]) dkCmdBufDestroy(app.dynCmd[i]);
         if (app.dynCmdMem[i]) dkMemBlockDestroy(app.dynCmdMem[i]);
@@ -1870,11 +1879,11 @@ void buildUI(App& app) {
         }
 
         if (app.settings.showPerfHud) {
-            char pbuf[128];
-            std::snprintf(pbuf, sizeof(pbuf), "%s | %.1f FPS | DRAWN %u/%zu | TRIS %llu",
+            char pbuf[144];
+            std::snprintf(pbuf, sizeof(pbuf), "%s | %.1f FPS | INST %u/%zu (%u CALLS) | TRIS %llu",
                           app.scene.name.c_str(), app.lastFps, app.lastDrawn, app.scene.instances.size(),
-                          static_cast<unsigned long long>(app.lastTris));
-            u.drawTextSimple(24, 62, 700, 26, 16.0f, 1, pbuf, 0.80f, 0.96f, 0.80f, 0.95f);
+                          app.lastDrawCalls, static_cast<unsigned long long>(app.lastTris));
+            u.drawTextSimple(24, 62, 760, 26, 16.0f, 1, pbuf, 0.80f, 0.96f, 0.80f, 0.95f);
         }
     }
 
@@ -2169,9 +2178,6 @@ void renderFrame(App& app, float dt) {
     dkCmdBufBindImageDescriptorSet(cmd, app.imgDescAddr, kMaxImages);
     dkCmdBufBindSamplerDescriptorSet(cmd, app.smpDescAddr, kMaxSamplers);
 
-    uint32_t drawn = 0, culled = 0;
-    uint64_t tris = 0;
-
     bool draw3d = (app.state == AppState::Title || app.state == AppState::FirstTimeSetup || app.state == AppState::Playing);
     DkGpuAddr uboBase = dkMemBlockGetGpuAddr(app.uboMem);
     DkGpuAddr frameUboAddr = uboBase;
@@ -2275,7 +2281,30 @@ void renderFrame(App& app, float dt) {
     dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
     dkCmdBufPushConstants(cmd, frameUboAddr, 2 * DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(fubo), &fubo);
 
-    // ---------- Pass 0: Real-Time Directional Sun Shadow Map (skipped completely when Shadow Quality = OFF) ----------
+    uint32_t drawn = 0;
+    uint32_t drawCalls = 0;
+    uint32_t culled = 0;
+    uint64_t tris = 0;
+    float* instPtr = static_cast<float*>(dkMemBlockGetCpuAddr(app.instMem[slot]));
+    uint32_t instWrite = 0;
+    DkGpuAddr instGpuAddr = dkMemBlockGetGpuAddr(app.instMem[slot]);
+    size_t instBufSize = dkMemBlockGetSize(app.instMem[slot]);
+
+    static const DkVtxAttribState kSceneAttribs[7] = {
+        {0, 0, offsetof(pksc::Vertex, pos),    DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0},
+        {0, 0, offsetof(pksc::Vertex, normal), DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0},
+        {0, 0, offsetof(pksc::Vertex, uv),     DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
+        {1, 0, 0,                              DkVtxAttribSize_4x32, DkVtxAttribType_Float, 0},
+        {1, 0, 16,                             DkVtxAttribSize_4x32, DkVtxAttribType_Float, 0},
+        {1, 0, 32,                             DkVtxAttribSize_4x32, DkVtxAttribType_Float, 0},
+        {1, 0, 48,                             DkVtxAttribSize_4x32, DkVtxAttribType_Float, 0},
+    };
+    static const DkVtxBufferState kSceneVbufs[2] = {
+        {sizeof(pksc::Vertex), 0},
+        {64, 1},
+    };
+
+    // ---------- Pass 0: Hardware-Instanced Directional Sun Shadow Map ----------
     if (activeShadowRes > 0 && draw3d && app.scene.loaded && app.scene.vtxMem && app.scene.idxMem) {
         dkCmdBufBindRenderTargets(cmd, nullptr, 0, &app.shadowRenderView);
         DkViewport svp = {0.0f, 0.0f, static_cast<float>(activeShadowRes), static_cast<float>(activeShadowRes), 0.0f, 1.0f};
@@ -2302,20 +2331,17 @@ void renderFrame(App& app, float dt) {
         sCws.masks = 0;
         dkCmdBufBindColorWriteState(cmd, &sCws);
 
-        DkVtxAttribState sAttribs[3] = {
-            {0, 0, offsetof(pksc::Vertex, pos),    DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0},
-            {0, 0, offsetof(pksc::Vertex, normal), DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0},
-            {0, 0, offsetof(pksc::Vertex, uv),     DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
-        };
-        DkVtxBufferState sVbuf = {sizeof(pksc::Vertex), 0};
-        dkCmdBufBindVtxAttribState(cmd, sAttribs, 3);
-        dkCmdBufBindVtxBufferState(cmd, &sVbuf, 1);
+        dkCmdBufBindVtxAttribState(cmd, kSceneAttribs, 7);
+        dkCmdBufBindVtxBufferState(cmd, kSceneVbufs, 2);
         dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.scene.vtxMem), dkMemBlockGetSize(app.scene.vtxMem));
+        dkCmdBufBindVtxBuffer(cmd, 1, instGpuAddr, instBufSize);
         dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.scene.idxMem));
 
-        DkResHandle lastShTex = app.ui.whiteTex;
-        dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, lastShTex);
-        auto emitShadowInst = [&](uint32_t idx) {
+        static std::vector<uint32_t> shadowList;
+        shadowList.clear();
+        shadowList.reserve(1024);
+
+        auto collectShadowInst = [&](uint32_t idx) {
             const auto& inst = app.scene.instances[idx];
             const auto& mat = app.scene.mats[inst.mat_id];
             if (mat.flags & (pksc::kMatFlagTransparent | pksc::kMatFlagWater)) return;
@@ -2338,30 +2364,65 @@ void renderFrame(App& app, float dt) {
                 dZ + rz < -220.0f || dZ - rz > 260.0f) {
                 return;
             }
-            const auto& mesh = app.scene.meshes[inst.mesh_id];
-            DrawUBO dubo{};
-            std::memcpy(dubo.model, inst.world_mat, sizeof(dubo.model));
-            std::memcpy(dubo.baseColor, mat.base_color, sizeof(dubo.baseColor));
-            dubo.uvScale[0] = (mat.uv_scale[0] != 0.0f) ? mat.uv_scale[0] : 1.0f;
-            dubo.uvScale[1] = (mat.uv_scale[1] != 0.0f) ? mat.uv_scale[1] : 1.0f;
-            bool hasTex = (mat.albedo_tex_id >= 0 && static_cast<size_t>(mat.albedo_tex_id) < app.scene.texHandles.size() &&
-                           app.scene.texHandles[mat.albedo_tex_id] != app.ui.whiteTex);
-            dubo.flags[0] = hasTex ? 1u : 0u;
-            dubo.flags[1] = mat.flags;
-            dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(dubo), &dubo);
-            if (mat.flags & pksc::kMatFlagAlphaClip) {
-                DkResHandle handle = hasTex ? app.scene.texHandles[mat.albedo_tex_id] : app.ui.whiteTex;
-                if (handle != lastShTex) {
-                    dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, handle);
-                    lastShTex = handle;
-                }
-            }
-            dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, mesh.idx_count, 1, mesh.idx_offset, static_cast<int32_t>(mesh.vtx_offset), 0);
+            shadowList.push_back(idx);
         };
         if (app.scene.renderGrid.built) {
-            app.scene.renderGrid.queryShadowCasters(snappedTarget, lightRight, lightUp, lightFwd, kShadowRadius, emitShadowInst);
+            app.scene.renderGrid.queryShadowCasters(snappedTarget, lightRight, lightUp, lightFwd, kShadowRadius, collectShadowInst);
         } else {
-            for (uint32_t i = 0; i < app.scene.instances.size(); ++i) emitShadowInst(i);
+            for (uint32_t i = 0; i < app.scene.instances.size(); ++i) collectShadowInst(i);
+        }
+
+        // Group solid shadow casters by mesh_id alone (material-independent!) and alpha-cutout by (mat_id, mesh_id)
+        auto shKey = [&](uint32_t idx) -> uint64_t {
+            const auto& inst = app.scene.instances[idx];
+            bool ac = (app.scene.mats[inst.mat_id].flags & pksc::kMatFlagAlphaClip) != 0;
+            uint32_t matKey = ac ? (inst.mat_id + 1u) : 0u;
+            return (static_cast<uint64_t>(matKey) << 32) | inst.mesh_id;
+        };
+        std::sort(shadowList.begin(), shadowList.end(), [&](uint32_t a, uint32_t b) { return shKey(a) < shKey(b); });
+
+        DkResHandle lastShTex = app.ui.whiteTex;
+        dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, lastShTex);
+        uint32_t lastShMatKey = UINT32_MAX;
+        for (size_t i = 0; i < shadowList.size(); ) {
+            const auto& firstInst = app.scene.instances[shadowList[i]];
+            const auto& mat = app.scene.mats[firstInst.mat_id];
+            bool ac = (mat.flags & pksc::kMatFlagAlphaClip) != 0;
+            uint32_t matKey = ac ? (firstInst.mat_id + 1u) : 0u;
+            uint32_t meshId = firstInst.mesh_id;
+
+            uint32_t firstOut = instWrite;
+            uint32_t count = 0;
+            while (i < shadowList.size() && shKey(shadowList[i]) == ((static_cast<uint64_t>(matKey) << 32) | meshId)) {
+                if (instWrite < kMaxInstPerFrame) {
+                    std::memcpy(instPtr + instWrite * 16, app.scene.instances[shadowList[i]].world_mat, 64);
+                    instWrite++;
+                    count++;
+                }
+                i++;
+            }
+            if (count == 0) continue;
+            if (matKey != lastShMatKey) {
+                DrawUBO dubo{};
+                std::memcpy(dubo.baseColor, mat.base_color, sizeof(dubo.baseColor));
+                dubo.uvScale[0] = (mat.uv_scale[0] != 0.0f) ? mat.uv_scale[0] : 1.0f;
+                dubo.uvScale[1] = (mat.uv_scale[1] != 0.0f) ? mat.uv_scale[1] : 1.0f;
+                bool hasTex = (mat.albedo_tex_id >= 0 && static_cast<size_t>(mat.albedo_tex_id) < app.scene.texHandles.size() &&
+                               app.scene.texHandles[mat.albedo_tex_id] != app.ui.whiteTex);
+                dubo.flags[0] = hasTex ? 1u : 0u;
+                dubo.flags[1] = ac ? mat.flags : 0u;
+                dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(dubo), &dubo);
+                if (ac) {
+                    DkResHandle handle = hasTex ? app.scene.texHandles[mat.albedo_tex_id] : app.ui.whiteTex;
+                    if (handle != lastShTex) {
+                        dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, handle);
+                        lastShTex = handle;
+                    }
+                }
+                lastShMatKey = matKey;
+            }
+            const auto& mesh = app.scene.meshes[meshId];
+            dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, mesh.idx_count, count, mesh.idx_offset, static_cast<int32_t>(mesh.vtx_offset), firstOut);
         }
 
         // Flush shadow map writes to texture cache before main pass reads uShadowMap
@@ -2415,16 +2476,11 @@ void renderFrame(App& app, float dt) {
         DkColorWriteState cws; dkColorWriteStateDefaults(&cws);
         dkCmdBufBindColorWriteState(cmd, &cws);
 
-        DkVtxAttribState attribs[3] = {
-            {0, 0, offsetof(pksc::Vertex, pos),    DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0},
-            {0, 0, offsetof(pksc::Vertex, normal), DkVtxAttribSize_3x32, DkVtxAttribType_Float, 0},
-            {0, 0, offsetof(pksc::Vertex, uv),     DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
-        };
-        DkVtxBufferState vbufState = {sizeof(pksc::Vertex), 0};
-        dkCmdBufBindVtxAttribState(cmd, attribs, 3);
-        dkCmdBufBindVtxBufferState(cmd, &vbufState, 1);
+        dkCmdBufBindVtxAttribState(cmd, kSceneAttribs, 7);
+        dkCmdBufBindVtxBufferState(cmd, kSceneVbufs, 2);
 
         dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.scene.vtxMem), dkMemBlockGetSize(app.scene.vtxMem));
+        dkCmdBufBindVtxBuffer(cmd, 1, instGpuAddr, instBufSize);
         dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.scene.idxMem));
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 1, app.shadowHandle);
 
@@ -2432,30 +2488,57 @@ void renderFrame(App& app, float dt) {
         std::vector<uint32_t> transparentList;
         transparentList.reserve(256);
 
-        auto drawInstance = [&](const pksc::InstanceDesc& inst) {
-            const auto& mesh = app.scene.meshes[inst.mesh_id];
-            const auto& mat = app.scene.mats[inst.mat_id];
-
-            DrawUBO dubo{};
-            std::memcpy(dubo.model, inst.world_mat, sizeof(dubo.model));
-            std::memcpy(dubo.baseColor, mat.base_color, sizeof(dubo.baseColor));
-            std::memcpy(dubo.topColor, mat.top_color, sizeof(dubo.topColor));
-            dubo.uvScale[0] = (mat.uv_scale[0] != 0.0f) ? mat.uv_scale[0] : 1.0f;
-            dubo.uvScale[1] = (mat.uv_scale[1] != 0.0f) ? mat.uv_scale[1] : 1.0f;
-            bool hasTex = (mat.albedo_tex_id >= 0 && static_cast<size_t>(mat.albedo_tex_id) < app.scene.texHandles.size() &&
-                           app.scene.texHandles[mat.albedo_tex_id] != app.ui.whiteTex);
-            dubo.flags[0] = hasTex ? 1u : 0u;
-            dubo.flags[1] = mat.flags;
-            dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(dubo), &dubo);
-
-            DkResHandle handle = hasTex ? app.scene.texHandles[mat.albedo_tex_id] : app.ui.whiteTex;
-            if (handle != lastTex) {
-                dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, handle);
-                lastTex = handle;
+        auto drawBatchedList = [&](std::vector<uint32_t>& list) {
+            // Sort by (mat_id, mesh_id) to collapse both GPU draw calls AND texture descriptor binds!
+            std::sort(list.begin(), list.end(), [&](uint32_t a, uint32_t b) {
+                const auto& ia = app.scene.instances[a];
+                const auto& ib = app.scene.instances[b];
+                if (ia.mat_id != ib.mat_id) return ia.mat_id < ib.mat_id;
+                return ia.mesh_id < ib.mesh_id;
+            });
+            uint32_t lastMatId = UINT32_MAX;
+            for (size_t i = 0; i < list.size(); ) {
+                const auto& firstInst = app.scene.instances[list[i]];
+                uint32_t matId = firstInst.mat_id;
+                uint32_t meshId = firstInst.mesh_id;
+                uint32_t firstOut = instWrite;
+                uint32_t count = 0;
+                while (i < list.size()) {
+                    const auto& cur = app.scene.instances[list[i]];
+                    if (cur.mat_id != matId || cur.mesh_id != meshId) break;
+                    if (instWrite < kMaxInstPerFrame) {
+                        std::memcpy(instPtr + instWrite * 16, cur.world_mat, 64);
+                        instWrite++;
+                        count++;
+                    }
+                    i++;
+                }
+                if (count == 0) continue;
+                if (matId != lastMatId) {
+                    const auto& mat = app.scene.mats[matId];
+                    DrawUBO dubo{};
+                    std::memcpy(dubo.baseColor, mat.base_color, sizeof(dubo.baseColor));
+                    std::memcpy(dubo.topColor, mat.top_color, sizeof(dubo.topColor));
+                    dubo.uvScale[0] = (mat.uv_scale[0] != 0.0f) ? mat.uv_scale[0] : 1.0f;
+                    dubo.uvScale[1] = (mat.uv_scale[1] != 0.0f) ? mat.uv_scale[1] : 1.0f;
+                    bool hasTex = (mat.albedo_tex_id >= 0 && static_cast<size_t>(mat.albedo_tex_id) < app.scene.texHandles.size() &&
+                                   app.scene.texHandles[mat.albedo_tex_id] != app.ui.whiteTex);
+                    dubo.flags[0] = hasTex ? 1u : 0u;
+                    dubo.flags[1] = mat.flags;
+                    dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(dubo), &dubo);
+                    DkResHandle handle = hasTex ? app.scene.texHandles[mat.albedo_tex_id] : app.ui.whiteTex;
+                    if (handle != lastTex) {
+                        dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, handle);
+                        lastTex = handle;
+                    }
+                    lastMatId = matId;
+                }
+                const auto& mesh = app.scene.meshes[meshId];
+                dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, mesh.idx_count, count, mesh.idx_offset, static_cast<int32_t>(mesh.vtx_offset), firstOut);
+                drawn += count;
+                drawCalls++;
+                tris += static_cast<uint64_t>(mesh.idx_count / 3) * count;
             }
-            dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, mesh.idx_count, 1, mesh.idx_offset, static_cast<int32_t>(mesh.vtx_offset), 0);
-            drawn++;
-            tris += mesh.idx_count / 3;
         };
 
         const bool distCull = (app.scene.kind == SceneKind::Level0);
@@ -2499,11 +2582,7 @@ void renderFrame(App& app, float dt) {
         } else {
             for (uint32_t i = 0; i < app.scene.instances.size(); ++i) testInstance(i);
         }
-        // Sort visible opaque draws by material to collapse GPU texture descriptor binds
-        std::sort(opaqueList.begin(), opaqueList.end(), [&](uint32_t a, uint32_t b) {
-            return app.scene.instances[a].mat_id < app.scene.instances[b].mat_id;
-        });
-        for (uint32_t idx : opaqueList) drawInstance(app.scene.instances[idx]);
+        drawBatchedList(opaqueList);
         culled = static_cast<uint32_t>(app.scene.instances.size()) - drawn - static_cast<uint32_t>(transparentList.size());
 
         // ---------- Pass 2b: 3D World FX & Real 3D PEAK Item / Scout Hand Models ----------
@@ -2530,9 +2609,11 @@ void renderFrame(App& app, float dt) {
             lastTex = app.ui.whiteTex;
 
             auto drawFx = [&](const m3d::Mat4& model, float r, float g, float b, bool emissive, bool pyramid) {
+                if (instWrite >= kMaxInstPerFrame) return;
                 bindFxBufs(false);
+                uint32_t fi = instWrite++;
+                std::memcpy(instPtr + fi * 16, model.m, 64);
                 DrawUBO dubo{};
-                std::memcpy(dubo.model, model.m, sizeof(dubo.model));
                 dubo.baseColor[0] = r; dubo.baseColor[1] = g; dubo.baseColor[2] = b; dubo.baseColor[3] = 1.0f;
                 dubo.uvScale[0] = 1.0f; dubo.uvScale[1] = 1.0f;
                 dubo.flags[0] = 0u;
@@ -2540,21 +2621,23 @@ void renderFrame(App& app, float dt) {
                 dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(dubo), &dubo);
                 dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles,
                                     pyramid ? app.worldFx.pyrIdxCnt : app.worldFx.boxIdxCnt,
-                                    1, pyramid ? app.worldFx.pyrIdxOff : app.worldFx.boxIdxOff, 0, 0);
+                                    1, pyramid ? app.worldFx.pyrIdxOff : app.worldFx.boxIdxOff, 0, fi);
             };
 
             auto drawRealItem = [&](uint32_t slotId, const m3d::Mat4& model, float r, float g, float b, bool emissive) -> bool {
                 if (!app.worldFx.itemsLoaded || slotId >= pkit::kMaxSlots || !app.worldFx.itemValid[slotId]) return false;
+                if (instWrite >= kMaxInstPerFrame) return true;
                 bindFxBufs(true);
+                uint32_t fi = instWrite++;
+                std::memcpy(instPtr + fi * 16, model.m, 64);
                 const auto& d = app.worldFx.itemDescs[slotId];
                 DrawUBO dubo{};
-                std::memcpy(dubo.model, model.m, sizeof(dubo.model));
                 dubo.baseColor[0] = r; dubo.baseColor[1] = g; dubo.baseColor[2] = b; dubo.baseColor[3] = 1.0f;
                 dubo.uvScale[0] = 1.0f; dubo.uvScale[1] = 1.0f;
                 dubo.flags[0] = 0u;
                 dubo.flags[1] = emissive ? 64u : 0u;
                 dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(dubo), &dubo);
-                dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, d.idx_count, 1, d.idx_offset, static_cast<int32_t>(d.vtx_offset), 0);
+                dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, d.idx_count, 1, d.idx_offset, static_cast<int32_t>(d.vtx_offset), fi);
                 return true;
             };
 
@@ -2701,7 +2784,7 @@ void renderFrame(App& app, float dt) {
             dkCmdBufBindColorState(cmd, &csTrans);
             DkBlendState bs; dkBlendStateDefaults(&bs);
             dkCmdBufBindBlendState(cmd, 0, &bs);
-            for (uint32_t idx : transparentList) drawInstance(app.scene.instances[idx]);
+            drawBatchedList(transparentList);
         }
     }
 
@@ -2781,6 +2864,7 @@ void renderFrame(App& app, float dt) {
     dkQueuePresentImage(app.queue, app.swapchain, slot);
 
     app.lastDrawn = drawn;
+    app.lastDrawCalls = drawCalls;
     app.lastCulled = culled;
     app.lastTris = tris;
     app.lastFrameMs = dt * 1000.0f;

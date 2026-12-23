@@ -584,7 +584,10 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
             wact = True
         for node in reversed(chain):
             go_pid, lmat, _ = tr_local[node]
-            _, is_act = go_info.get(go_pid, ("", True))
+            gnm, is_act = go_info.get(go_pid, ("", True))
+            # Skip editor-only IK grip preview hands hidden at runtime by Item.Awake()
+            if gnm in ("Hand_L", "Hand_R"):
+                is_act = False
             wact = wact and is_act
             wmat = mat4_mul(wmat, lmat)
             world_cache[node] = wmat
