@@ -38,7 +38,7 @@ constexpr uint32_t kMaxImages = 2048;
 constexpr uint32_t kMaxSamplers = 2; // 0 = linear repeat, 1 = linear clamp-to-edge (SDF font + UI sprites + shadow map)
 constexpr uint32_t kSlotShadowMap = 63;
 constexpr uint32_t kSceneTexSlotBase = 64;
-constexpr uint32_t kShadowMapSize = 1024;
+constexpr uint32_t kShadowMapSize = 1536; // Sub-viewport: 0=OFF, 512=LOW, 1024=MED, 1536=HIGH
 constexpr uint64_t kMaxImageVramBytes = 1536ULL * 1024ULL * 1024ULL;
 
 constexpr const char* kBaseDir = "sdmc:/switch/peak-nx";
@@ -48,8 +48,6 @@ constexpr const char* kAudioPackPath = "sdmc:/switch/peak-nx/audio.pkau";
 constexpr const char* kItemsPackPath = "sdmc:/switch/peak-nx/items.pkit";
 constexpr const char* kTitleScenePath = "sdmc:/switch/peak-nx/title.pkscn";
 constexpr const char* kAirportScenePath = "sdmc:/switch/peak-nx/airport.pkscn";
-constexpr const char* kLevel0ScenePath = "sdmc:/switch/peak-nx/level0.pkscn";
-constexpr const char* kLevel0WorldPath = "sdmc:/switch/peak-nx/level0.pkwo";
 
 // Canonical Unity coordinates from PEAK level1 (Title) and level3 (Airport)
 // Backed out slightly to frame the whole crashed BINGBONG plane, ocean left, palms & cliff right
@@ -57,6 +55,9 @@ constexpr m3d::Vec3 kTitleCamPos{33.50f, 5.60f, -408.00f};
 constexpr float kTitleCamYaw = -0.36f;
 constexpr float kTitleCamPitch = 0.02f;
 constexpr m3d::Vec3 kAirportKioskPos{-0.42f, 1.45f, 102.43f};
+constexpr m3d::Vec3 kAirportPassportPos{-7.01f, 1.35f, 65.49f};
+constexpr m3d::Vec3 kAirportPhotoboothPos{-24.37f, 1.66f, 95.89f};
+constexpr m3d::Vec3 kAirportClimbWallPos{7.16f, 2.75f, 68.28f};
 
 struct alignas(16) FrameUBO {
     float viewProj[16];
@@ -102,6 +103,8 @@ enum class Overlay {
     Pause,
     SummitVictory,
     Backpack,
+    Passport,
+    Controls,
 };
 
 enum class SceneKind {
@@ -188,6 +191,7 @@ struct PlayerState {
     float walkBobPhase = 0.0f;
     bool crouching = false;
     bool nearKiosk = false;
+    bool nearPassport = false;
     int currentAscent = 0;
 };
 
@@ -267,6 +271,10 @@ struct App {
     bool wasGrounded = true;
     float preLandVelY = 0.0f;
     bool prevPassOutActive = false;
+    bool wallTimerActive = false;
+    float wallTimerSec = 0.0f;
+    std::string wallFinishMsg;
+    float wallFinishTimer = 0.0f;
 
     AppState state = AppState::Pretitle;
     Overlay overlay = Overlay::None;
@@ -1106,7 +1114,9 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
     m3d::Vec3 flatRight = m3d::normalize(m3d::cross({0.0f, 1.0f, 0.0f}, flatForward));
 
     p.nearKiosk = false;
+    p.nearPassport = false;
     if (app.scene.kind == SceneKind::Airport) {
+        if (app.wallFinishTimer > 0.0f) app.wallFinishTimer = std::max(0.0f, app.wallFinishTimer - dt);
         m3d::Vec3 eye = {p.feetPos.x, p.feetPos.y + 1.52f, p.feetPos.z};
         m3d::Vec3 toK = kAirportKioskPos - eye;
         if (m3d::dot(toK, toK) < 36.0f) {
@@ -1118,6 +1128,52 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
                 return;
             }
         }
+        m3d::Vec3 toPass = kAirportPassportPos - eye;
+        m3d::Vec3 toPhoto = kAirportPhotoboothPos - eye;
+        if (m3d::dot(toPass, toPass) < 20.0f || m3d::dot(toPhoto, toPhoto) < 25.0f) {
+            p.nearPassport = true;
+            if (kDown & HidNpadButton_A) {
+                app.overlayReturn = Overlay::None;
+                app.overlay = Overlay::Passport;
+                app.audio.playSfx(audio::kSfxBoardingOpen, 0.85f);
+                return;
+            }
+        }
+        // Airport Climbing Wall Timed Challenge (real level3 wall at (7.16, *, 68.28))
+        float wx = p.feetPos.x - kAirportClimbWallPos.x;
+        float wz = p.feetPos.z - kAirportClimbWallPos.z;
+        bool nearWall = (wx * wx + wz * wz) < (9.5f * 9.5f);
+        if (!app.wallTimerActive) {
+            if (nearWall && p.climbing && p.feetPos.y >= 2.2f && p.feetPos.y < 5.5f) {
+                app.wallTimerActive = true;
+                app.wallTimerSec = 0.0f;
+                app.audio.playSfx(audio::kSfxUiHover, 0.85f, 1.2f);
+            }
+        } else {
+            app.wallTimerSec += dt;
+            if (!nearWall || (p.grounded && p.feetPos.y < 2.0f && app.wallTimerSec > 0.8f)) {
+                app.wallTimerActive = false;
+            } else if (p.feetPos.y >= 6.8f) {
+                float finish = app.wallTimerSec;
+                app.wallTimerActive = false;
+                bool isPb = (app.profile.bestWallSec <= 0.0f || finish < app.profile.bestWallSec);
+                if (isPb) app.profile.bestWallSec = finish;
+                bool gotBadge = false;
+                if (finish < 20.0f && !(app.profile.badges & save::kBadgeWallClimber)) {
+                    app.profile.badges |= save::kBadgeWallClimber;
+                    gotBadge = true;
+                }
+                app.profile.save();
+                char wbuf[96];
+                std::snprintf(wbuf, sizeof(wbuf), "WALL CLEARED IN %.2fs!%s%s",
+                              finish, isPb ? "  NEW PB!" : "", gotBadge ? "  [GYM RAT BADGE]" : "");
+                app.wallFinishMsg = wbuf;
+                app.wallFinishTimer = 4.5f;
+                app.audio.playSfx(audio::kSfxSummitWin, 0.90f);
+            }
+        }
+    } else {
+        app.wallTimerActive = false;
     }
 
     const bool isLevel0 = (app.scene.kind == SceneKind::Level0);
@@ -1604,17 +1660,19 @@ void buildUI(App& app) {
 
         // Reticle (expands & warms when aiming near an interactable)
         if (app.overlay == Overlay::None) {
-            bool nearAct = app.player.nearKiosk || (isLevel0 && (app.survival.nearDroppedIdx >= 0 || app.survival.nearLuggageIdx >= 0 || app.survival.nearCampfireIdx >= 0 || app.survival.nearSummit));
+            bool nearAct = app.player.nearKiosk || app.player.nearPassport || (isLevel0 && (app.survival.nearDroppedIdx >= 0 || app.survival.nearLuggageIdx >= 0 || app.survival.nearCampfireIdx >= 0 || app.survival.nearSummit));
             float sz = nearAct ? 8.0f : 4.0f;
             u.drawRect(640 - sz * 0.5f, 360 - sz * 0.5f, sz, sz, 1.0f, nearAct ? 0.92f : 1.0f, nearAct ? 0.42f : 1.0f, 0.88f);
         }
 
-        // Context interact prompt (Gate Kiosk / Dropped Item / Campfire / Luggage / Piton / Summit)
+        // Context interact prompt (Gate Kiosk / Passport / Dropped Item / Campfire / Luggage / Piton / Summit)
         if (app.overlay == Overlay::None) {
             char dynPrompt[80] = {};
             const char* prompt = nullptr;
             if (app.player.nearKiosk) {
                 prompt = "[A] GATE KIOSK - BOARD FLIGHT";
+            } else if (app.player.nearPassport) {
+                prompt = "[A] SCOUT PASSPORT & BADGES";
             } else if (isLevel0 && app.survival.nearDroppedIdx >= 0 && static_cast<size_t>(app.survival.nearDroppedIdx) < app.survival.droppedItems.size()) {
                 std::snprintf(dynPrompt, sizeof(dynPrompt), "[A] PICK UP %s",
                               game::getItemDef(app.survival.droppedItems[app.survival.nearDroppedIdx].id).name);
@@ -1640,6 +1698,16 @@ void buildUI(App& app) {
                 std::snprintf(kbuf, sizeof(kbuf), "GATE KIOSK: %.0fm", std::sqrt(d.x * d.x + d.z * d.z));
                 drawBlurPanel(app, 20, 18, 195, 36, 0.12f, 0.14f, 0.18f, 0.72f);
                 u.drawTextSimple(20, 21, 195, 30, 18.0f, 2, kbuf, 0.96f, 0.90f, 0.58f, 1.0f);
+                if (app.wallTimerActive) {
+                    char wbuf[48];
+                    std::snprintf(wbuf, sizeof(wbuf), "CLIMBING WALL: %.2fs", app.wallTimerSec);
+                    drawBlurPanel(app, 490, 18, 300, 38, 0.14f, 0.36f, 0.22f, 0.88f);
+                    u.drawTextSimple(490, 22, 300, 30, 20.0f, 2, wbuf, 0.98f, 0.96f, 0.78f, 1.0f);
+                } else if (app.wallFinishTimer > 0.0f && !app.wallFinishMsg.empty()) {
+                    float wa = std::min(1.0f, app.wallFinishTimer / 0.5f);
+                    drawBlurPanel(app, 330, 68, 620, 42, 0.16f, 0.42f, 0.28f, 0.92f * wa);
+                    u.drawTextSimple(330, 72, 620, 34, 21.0f, 2, app.wallFinishMsg.c_str(), 0.98f, 0.95f, 0.72f, wa);
+                }
             }
 
             // Toast notification banner
@@ -1784,33 +1852,35 @@ void buildUI(App& app) {
 
     // ---------- Overlays (Real Unity Pages!) ----------
     if (app.overlay == Overlay::Settings) {
-        st.selectedGroup = (app.settingsCursor == 10) ? static_cast<uint32_t>(pkui::kGroupSettingsBack) : 0u;
+        st.selectedGroup = (app.settingsCursor == 11) ? static_cast<uint32_t>(pkui::kGroupSettingsBack) : 0u;
         // Real Unity SettingsPage backdrop, SETTINGS header, and red UI_Banner BACK button!
         u.renderUnityPage(pkui::kPageSettings, st);
 
-        char vals[10][32];
-        std::snprintf(vals[0], sizeof(vals[0]), "< %.2fx >", app.settings.sensitivity);
-        std::snprintf(vals[1], sizeof(vals[1]), "< %s >", app.settings.invertY ? "ON" : "OFF");
-        std::snprintf(vals[2], sizeof(vals[2]), "< %s >", app.settings.invertX ? "ON" : "OFF");
-        std::snprintf(vals[3], sizeof(vals[3]), "< %.0f >", app.settings.fov);
-        std::snprintf(vals[4], sizeof(vals[4]), "< %.0fm >", app.settings.renderDistance);
-        std::snprintf(vals[5], sizeof(vals[5]), "< %.0f%% >", app.settings.masterVolume * 100.0f);
-        std::snprintf(vals[6], sizeof(vals[6]), "< %s >", app.settings.jumpToClimb ? "ON" : "OFF");
-        std::snprintf(vals[7], sizeof(vals[7]), "< %s >", app.settings.frustumCull ? "ON" : "OFF");
-        std::snprintf(vals[8], sizeof(vals[8]), "< %s >", app.settings.showPerfHud ? "ON" : "OFF");
-        std::snprintf(vals[9], sizeof(vals[9]), "[A]");
-        static const char* kLabels[10] = {
+        static const char* kShNames[4] = {"OFF", "LOW", "MED", "HIGH"};
+        char vals[11][32];
+        std::snprintf(vals[0],  sizeof(vals[0]),  "< %.2fx >", app.settings.sensitivity);
+        std::snprintf(vals[1],  sizeof(vals[1]),  "< %s >", app.settings.invertY ? "ON" : "OFF");
+        std::snprintf(vals[2],  sizeof(vals[2]),  "< %s >", app.settings.invertX ? "ON" : "OFF");
+        std::snprintf(vals[3],  sizeof(vals[3]),  "< %.0f >", app.settings.fov);
+        std::snprintf(vals[4],  sizeof(vals[4]),  "< %.0fm >", app.settings.renderDistance);
+        std::snprintf(vals[5],  sizeof(vals[5]),  "< %s >", kShNames[std::clamp(app.settings.shadowQuality, 0, 3)]);
+        std::snprintf(vals[6],  sizeof(vals[6]),  "< %.0f%% >", app.settings.masterVolume * 100.0f);
+        std::snprintf(vals[7],  sizeof(vals[7]),  "< %s >", app.settings.jumpToClimb ? "ON" : "OFF");
+        std::snprintf(vals[8],  sizeof(vals[8]),  "< %s >", app.settings.frustumCull ? "ON" : "OFF");
+        std::snprintf(vals[9],  sizeof(vals[9]),  "< %s >", app.settings.showPerfHud ? "ON" : "OFF");
+        std::snprintf(vals[10], sizeof(vals[10]), "[A]");
+        static const char* kLabels[11] = {
             "LOOK SENSITIVITY", "INVERT Y AXIS", "INVERT X AXIS", "FIELD OF VIEW",
-            "RENDER DISTANCE", "MASTER VOLUME", "JUMP TO CLIMB", "FRUSTUM CULLING",
-            "SHOW PERF HUD", "RE-RUN FIRST-TIME SETUP"
+            "RENDER DISTANCE", "SHADOW QUALITY", "MASTER VOLUME", "JUMP TO CLIMB",
+            "FRUSTUM CULLING", "SHOW PERF HUD", "RE-RUN FIRST-TIME SETUP"
         };
-        for (int i = 0; i < 10; ++i) {
-            float ry = 122.0f + i * 44.0f;
+        for (int i = 0; i < 11; ++i) {
+            float ry = 112.0f + i * 40.0f;
             bool sel = (app.settingsCursor == i);
-            drawBlurPanel(app, 320, ry, 640, 38, sel ? 0.78f : 0.24f, sel ? 0.64f : 0.22f, sel ? 0.48f : 0.21f, sel ? 0.96f : 0.78f);
+            drawBlurPanel(app, 320, ry, 640, 35, sel ? 0.78f : 0.24f, sel ? 0.64f : 0.22f, sel ? 0.48f : 0.21f, sel ? 0.96f : 0.78f);
             float tr = sel ? 0.24f : 0.90f, tg = sel ? 0.18f : 0.89f, tb = sel ? 0.15f : 0.82f;
-            u.drawTextSimple(344, ry + 3, 420, 32, 19.0f, 1, kLabels[i], tr, tg, tb, 1.0f);
-            u.drawTextSimple(750, ry + 3, 186, 32, 19.0f, 4, vals[i], tr, tg, tb, 1.0f);
+            u.drawTextSimple(344, ry + 2, 420, 30, 18.0f, 1, kLabels[i], tr, tg, tb, 1.0f);
+            u.drawTextSimple(750, ry + 2, 186, 30, 18.0f, 4, vals[i], tr, tg, tb, 1.0f);
         }
     } else if (app.overlay == Overlay::Credits) {
         u.drawRect(0, 0, 1280, 720, 0.04f, 0.05f, 0.07f, 0.88f);
@@ -1891,23 +1961,122 @@ void buildUI(App& app) {
         u.drawTextSimple(310, 551, 660, 30, 18.0f, 2, "[LEFT/RIGHT] CHANGE ASCENT   [A] START FLIGHT   [B] CLOSE", 0.92f, 0.90f, 0.82f, 0.98f);
     } else if (app.overlay == Overlay::Pause) {
         u.drawRect(0, 0, 1280, 720, 0.0f, 0.0f, 0.0f, 0.72f);
-        drawBlurPanel(app, 420, 120, 440, 470, 0.16f, 0.14f, 0.13f, 0.95f);
-        u.drawTextSimple(420, 144, 440, 44, 34.0f, 2, "PAUSED", 0.87f, 0.86f, 0.76f, 1.0f);
-        const char* items[6] = {
+        drawBlurPanel(app, 420, 96, 440, 520, 0.16f, 0.14f, 0.13f, 0.95f);
+        u.drawTextSimple(420, 114, 440, 42, 34.0f, 2, "PAUSED", 0.87f, 0.86f, 0.76f, 1.0f);
+        const char* items[8] = {
             "RESUME",
+            "SCOUT PASSPORT & BADGES",
             "SETTINGS",
+            "CONTROLS GUIDE",
             app.player.flyMode ? "SWITCH TO WALK/CLIMB" : "SWITCH TO FREE-FLY",
             (app.scene.kind == SceneKind::Level0) ? "RETURN TO AIRPORT" : "WARP TO LEVEL_0",
             (app.scene.kind == SceneKind::Level0) ? "SAVE & RETURN TO TITLE" : "RETURN TO TITLE",
             "QUIT",
         };
-        for (int i = 0; i < 6; ++i) {
-            float ry = 204.0f + i * 58.0f;
+        for (int i = 0; i < 8; ++i) {
+            float ry = 166.0f + i * 54.0f;
             bool sel = (app.pauseCursor == i);
-            drawBlurPanel(app, 456, ry, 368, 46, sel ? 0.78f : 0.30f, sel ? 0.64f : 0.26f, sel ? 0.48f : 0.24f, 0.96f);
+            drawBlurPanel(app, 456, ry, 368, 44, sel ? 0.78f : 0.30f, sel ? 0.64f : 0.26f, sel ? 0.48f : 0.24f, 0.96f);
             float tr = sel ? 0.26f : 0.90f, tg = sel ? 0.19f : 0.89f, tb = sel ? 0.16f : 0.82f;
-            u.drawTextSimple(456, ry + 6, 368, 34, 22.0f, 2, items[i], tr, tg, tb, 1.0f);
+            u.drawTextSimple(456, ry + 5, 368, 34, 20.0f, 2, items[i], tr, tg, tb, 1.0f);
         }
+    } else if (app.overlay == Overlay::Passport) {
+        u.drawRect(0, 0, 1280, 720, 0.03f, 0.04f, 0.06f, 0.74f);
+        drawBlurPanel(app, 180, 74, 920, 572, 0.90f, 0.88f, 0.78f, 0.98f);
+        u.drawOutlineByTag(pkui::kTagIconOutline, 178, 72, 924, 576, 4.5f, 0.36f, 0.27f, 0.24f, 0.92f);
+        u.drawTextSimple(200, 96, 880, 44, 34.0f, 2, "SCOUT PASSPORT", 0.18f, 0.28f, 0.72f, 1.0f);
+
+        // Left column: Scout Identity + Live Skin Selector + Career Stats
+        const auto& sk = save::getScoutSkin(app.profile.skinIdx);
+        drawBlurPanel(app, 214, 156, 390, 148, 0.82f, 0.79f, 0.68f, 0.95f);
+        u.drawTextSimple(232, 168, 354, 32, 24.0f, 1, app.playerName.c_str(), 0.24f, 0.18f, 0.16f, 1.0f);
+        char skLine[64];
+        std::snprintf(skLine, sizeof(skLine), "SKIN: < %s >", sk.name);
+        u.drawTextSimple(232, 212, 260, 28, 19.0f, 1, skLine, 0.30f, 0.22f, 0.18f, 1.0f);
+        // Live skin color swatch (linear -> approx sRGB display)
+        drawBlurPanel(app, 514, 202, 66, 52, std::pow(sk.rgb[0], 0.45f), std::pow(sk.rgb[1], 0.45f), std::pow(sk.rgb[2], 0.45f), 1.0f);
+        u.drawOutlineByTag(pkui::kTagIconOutline, 512, 200, 70, 56, 4.0f, 0.24f, 0.18f, 0.16f, 0.95f);
+        u.drawTextSimple(232, 258, 354, 24, 14.0f, 1, "[LEFT/RIGHT] CHANGE SCOUT COLOR", 0.40f, 0.32f, 0.28f, 0.92f);
+
+        drawBlurPanel(app, 214, 320, 390, 244, 0.82f, 0.79f, 0.68f, 0.95f);
+        u.drawTextSimple(232, 334, 354, 28, 21.0f, 1, "CLIMBING RECORD", 0.18f, 0.28f, 0.72f, 1.0f);
+        char stBuf[6][64];
+        std::snprintf(stBuf[0], sizeof(stBuf[0]), "TOTAL SUMMITS:  %d", app.profile.totalSummits);
+        if (app.profile.bestSummitSec > 0.0f) {
+            int bm = static_cast<int>(app.profile.bestSummitSec) / 60;
+            int bs = static_cast<int>(app.profile.bestSummitSec) % 60;
+            std::snprintf(stBuf[1], sizeof(stBuf[1]), "BEST SUMMIT:    %02d:%02d", bm, bs);
+        } else {
+            std::snprintf(stBuf[1], sizeof(stBuf[1]), "BEST SUMMIT:    --:--");
+        }
+        std::snprintf(stBuf[2], sizeof(stBuf[2]), "MAX ASCENT:     %d / 7", app.settings.maxUnlockedAscent);
+        if (app.profile.bestWallSec > 0.0f) {
+            std::snprintf(stBuf[3], sizeof(stBuf[3]), "AIRPORT WALL:   %.2fs", app.profile.bestWallSec);
+        } else {
+            std::snprintf(stBuf[3], sizeof(stBuf[3]), "AIRPORT WALL:   --.--s");
+        }
+        std::snprintf(stBuf[4], sizeof(stBuf[4]), "LUGGAGE OPENED: %d", app.profile.totalLuggage);
+        std::snprintf(stBuf[5], sizeof(stBuf[5]), "CAMPFIRES LIT:  %d", app.profile.totalCampfires);
+        for (int i = 0; i < 6; ++i) {
+            u.drawTextSimple(232, 370.0f + i * 30.0f, 354, 26, 17.0f, 1, stBuf[i], 0.24f, 0.18f, 0.16f, 1.0f);
+        }
+
+        // Right column: All 6 PEAK Scout Badges
+        drawBlurPanel(app, 624, 156, 442, 408, 0.82f, 0.79f, 0.68f, 0.95f);
+        char bHdr[48];
+        std::snprintf(bHdr, sizeof(bHdr), "SCOUT BADGES (%d / 6)", app.profile.badgeCount());
+        u.drawTextSimple(642, 168, 406, 30, 21.0f, 1, bHdr, 0.18f, 0.28f, 0.72f, 1.0f);
+        struct BadgeInfo { uint32_t bit; const char* name; const char* desc; };
+        static constexpr BadgeInfo kBadges[6] = {
+            {save::kBadgeFirstSummit,  "FIRST SUMMIT",    "Reach the Peak"},
+            {save::kBadgeNoFalls,      "MOUNTAIN GOAT",   "Summit with 0 fall injuries"},
+            {save::kBadgeCampChef,     "CAMPFIRE CHEF",   "Light all 3 campfires in 1 run"},
+            {save::kBadgeLootHoarder,  "LOOT HOARDER",    "Open 10+ luggage in 1 run"},
+            {save::kBadgeAscentMaster, "ASCENT MASTER",   "Summit on Ascent 1 or higher"},
+            {save::kBadgeWallClimber,  "GYM RAT",         "Airport wall climb under 20s"},
+        };
+        for (int i = 0; i < 6; ++i) {
+            bool got = (app.profile.badges & kBadges[i].bit) != 0;
+            float by = 208.0f + i * 56.0f;
+            drawBlurPanel(app, 640, by, 410, 48, got ? 0.20f : 0.34f, got ? 0.56f : 0.31f, got ? 0.32f : 0.28f, got ? 0.94f : 0.62f);
+            u.drawTextSimple(654, by + 4, 260, 22, 17.0f, 1, kBadges[i].name, got ? 0.98f : 0.86f, got ? 0.96f : 0.84f, got ? 0.74f : 0.78f, 1.0f);
+            u.drawTextSimple(654, by + 24, 320, 20, 13.0f, 1, kBadges[i].desc, 0.94f, 0.93f, 0.88f, 0.90f);
+            u.drawTextSimple(934, by + 12, 106, 24, 14.0f, 4, got ? "EARNED" : "LOCKED", got ? 0.98f : 0.78f, got ? 0.90f : 0.74f, got ? 0.42f : 0.70f, 1.0f);
+        }
+        u.drawTextSimple(200, 594, 880, 28, 18.0f, 2, "[LEFT/RIGHT] SCOUT SKIN   [B] BACK", 0.30f, 0.22f, 0.18f, 0.95f);
+    } else if (app.overlay == Overlay::Controls) {
+        u.drawRect(0, 0, 1280, 720, 0.03f, 0.04f, 0.06f, 0.78f);
+        drawBlurPanel(app, 180, 82, 920, 556, 0.16f, 0.14f, 0.13f, 0.96f);
+        u.drawOutlineByTag(pkui::kTagIconOutline, 178, 80, 924, 560, 4.2f, 0.90f, 0.88f, 0.78f, 0.88f);
+        u.drawTextSimple(200, 102, 880, 44, 34.0f, 2, "SWITCH CONTROLS", 0.94f, 0.92f, 0.82f, 1.0f);
+        static const char* kColL[8] = {
+            "LEFT STICK     - Move / Climb Direction",
+            "RIGHT STICK    - Look Camera",
+            "B BUTTON       - Jump / Ledge Mantle",
+            "ZR (HOLD)      - Grab & Climb Rock / Ropes",
+            "L (HOLD)       - Sprint / Climb-Boost Lunge",
+            "ZL (HOLD)      - Crouch",
+            "R3 (CLICK)     - Toggle Free-Fly Camera",
+            "+ BUTTON       - Pause / Save & Quit",
+        };
+        static const char* kColR[8] = {
+            "A BUTTON       - Interact / Loot / Campfire",
+            "Y BUTTON       - Eat / Heal / Deploy / Ignite",
+            "X BUTTON       - Drop Active Item in 3D",
+            "D-PAD L / R    - Cycle Hotbar Slots 1-3",
+            "D-PAD DOWN     - Open Slot 4 Backpack",
+            "A ON CAMPFIRE  - Light / Roast Marshmallow",
+            "A ON PITON     - Rest & Refill Stamina",
+            "Y ON TITLE     - Continue Saved Climb",
+        };
+        for (int i = 0; i < 8; ++i) {
+            float ry = 170.0f + i * 48.0f;
+            drawBlurPanel(app, 212, ry, 418, 38, 0.24f, 0.22f, 0.20f, 0.88f);
+            drawBlurPanel(app, 650, ry, 418, 38, 0.24f, 0.22f, 0.20f, 0.88f);
+            u.drawTextSimple(226, ry + 7, 394, 24, 16.0f, 1, kColL[i], 0.94f, 0.92f, 0.84f, 1.0f);
+            u.drawTextSimple(664, ry + 7, 394, 24, 16.0f, 1, kColR[i], 0.94f, 0.92f, 0.84f, 1.0f);
+        }
+        u.drawTextSimple(200, 584, 880, 28, 18.0f, 2, "[B] / [A] BACK", 0.88f, 0.84f, 0.72f, 0.96f);
     } else if (app.overlay == Overlay::SummitVictory) {
         u.drawRect(0, 0, 1280, 720, 0.04f, 0.06f, 0.08f, 0.72f);
         drawBlurPanel(app, 290, 118, 700, 484, 0.90f, 0.88f, 0.78f, 0.98f);
@@ -2022,10 +2191,16 @@ void renderFrame(App& app, float dt) {
     m3d::Vec3 lightRight = m3d::normalize(m3d::cross({0.0f, 1.0f, 0.0f}, lightFwd));
     m3d::Vec3 lightUp = m3d::cross(lightFwd, lightRight);
 
+    // Dynamic Shadow Quality sub-viewport (0=OFF, 1=512, 2=1024, 3=1536 inside 1536x1536 Z24S8)
+    static constexpr uint32_t kShResTbl[4] = {0u, 512u, 1024u, 1536u};
+    static constexpr float    kShRadTbl[4] = {32.0f, 32.0f, 38.0f, 46.0f};
+    const int shQual = std::clamp(app.settings.shadowQuality, 0, 3);
+    const uint32_t activeShadowRes = kShResTbl[shQual];
+    const float kShadowRadius = kShRadTbl[shQual];
+    const float kShadowTexel = (activeShadowRes > 0) ? ((2.0f * kShadowRadius) / static_cast<float>(activeShadowRes)) : 1.0f;
+
     m3d::Vec3 flatFwd = m3d::normalize({sy, 0.0f, cy});
     m3d::Vec3 shCenter = camPos + flatFwd * 14.0f;
-    constexpr float kShadowRadius = 38.0f;
-    constexpr float kShadowTexel = (2.0f * kShadowRadius) / static_cast<float>(kShadowMapSize);
 
     // Snap center strictly along lightRight and lightUp axes so static shadows never shift a sub-texel!
     float lsX = std::floor(m3d::dot(shCenter, lightRight) / kShadowTexel) * kShadowTexel;
@@ -2054,7 +2229,8 @@ void renderFrame(App& app, float dt) {
     fubo.camUp[0] = camUp.x; fubo.camUp[1] = camUp.y; fubo.camUp[2] = camUp.z; fubo.camUp[3] = tanHalfFov;
     fubo.camFwd[0] = forward.x; fubo.camFwd[1] = forward.y; fubo.camFwd[2] = forward.z; fubo.camFwd[3] = fogStart;
     fubo.skyTop[0] = skyPal.skyTop[0]; fubo.skyTop[1] = skyPal.skyTop[1]; fubo.skyTop[2] = skyPal.skyTop[2]; fubo.skyTop[3] = skyPal.fogMul;
-    fubo.skyMid[0] = skyPal.skyMid[0]; fubo.skyMid[1] = skyPal.skyMid[1]; fubo.skyMid[2] = skyPal.skyMid[2]; fubo.skyMid[3] = 1.0f;
+    fubo.skyMid[0] = skyPal.skyMid[0]; fubo.skyMid[1] = skyPal.skyMid[1]; fubo.skyMid[2] = skyPal.skyMid[2];
+    fubo.skyMid[3] = static_cast<float>(activeShadowRes) / static_cast<float>(kShadowMapSize);
     fubo.skyHor[0] = skyPal.skyHor[0]; fubo.skyHor[1] = skyPal.skyHor[1]; fubo.skyHor[2] = skyPal.skyHor[2]; fubo.skyHor[3] = 1.0f;
     fubo.sunCol[0] = skyPal.sunCol[0]; fubo.sunCol[1] = skyPal.sunCol[1]; fubo.sunCol[2] = skyPal.sunCol[2]; fubo.sunCol[3] = 1.0f;
     fubo.ambSky[0] = skyPal.ambSky[0]; fubo.ambSky[1] = skyPal.ambSky[1]; fubo.ambSky[2] = skyPal.ambSky[2]; fubo.ambSky[3] = 1.0f;
@@ -2071,11 +2247,11 @@ void renderFrame(App& app, float dt) {
     dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT);
     dkCmdBufPushConstants(cmd, frameUboAddr, 2 * DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(fubo), &fubo);
 
-    // ---------- Pass 0: Real-Time Directional Sun Shadow Map (1024x1024 Z24S8) ----------
-    if (draw3d && app.scene.loaded && app.scene.vtxMem && app.scene.idxMem) {
+    // ---------- Pass 0: Real-Time Directional Sun Shadow Map (skipped completely when Shadow Quality = OFF) ----------
+    if (activeShadowRes > 0 && draw3d && app.scene.loaded && app.scene.vtxMem && app.scene.idxMem) {
         dkCmdBufBindRenderTargets(cmd, nullptr, 0, &app.shadowRenderView);
-        DkViewport svp = {0.0f, 0.0f, static_cast<float>(kShadowMapSize), static_cast<float>(kShadowMapSize), 0.0f, 1.0f};
-        DkScissor ssc = {0, 0, kShadowMapSize, kShadowMapSize};
+        DkViewport svp = {0.0f, 0.0f, static_cast<float>(activeShadowRes), static_cast<float>(activeShadowRes), 0.0f, 1.0f};
+        DkScissor ssc = {0, 0, activeShadowRes, activeShadowRes};
         dkCmdBufSetViewports(cmd, 0, &svp, 1);
         dkCmdBufSetScissors(cmd, 0, &ssc, 1);
         dkCmdBufClearDepthStencil(cmd, true, 1.0f, 0, 0);
@@ -2624,9 +2800,30 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
         return;
     }
 
+    if (app.overlay == Overlay::Passport) {
+        if (dx != 0) {
+            app.profile.skinIdx = (app.profile.skinIdx + dx + save::kScoutSkinCount) % save::kScoutSkinCount;
+            app.profile.save();
+            app.audio.playSfx(audio::kSfxUiHover, 0.72f, 1.05f);
+        }
+        if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.75f);
+            app.overlay = app.overlayReturn;
+        }
+        return;
+    }
+
+    if (app.overlay == Overlay::Controls) {
+        if (kDown & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus)) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.75f);
+            app.overlay = app.overlayReturn;
+        }
+        return;
+    }
+
     if (app.overlay == Overlay::Settings) {
         if (dy != 0) {
-            app.settingsCursor = (app.settingsCursor + dy + 11) % 11;
+            app.settingsCursor = (app.settingsCursor + dy + 12) % 12;
             app.audio.playSfx(audio::kSfxUiHover, 0.65f);
         }
         if (dx != 0) {
@@ -2637,10 +2834,11 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
                 case 2: app.settings.invertX = !app.settings.invertX; break;
                 case 3: app.settings.fov = std::clamp(app.settings.fov + dx * 5.0f, 55.0f, 95.0f); break;
                 case 4: app.settings.renderDistance = std::clamp(app.settings.renderDistance + dx * 25.0f, 150.0f, 700.0f); break;
-                case 5: app.settings.masterVolume = std::clamp(app.settings.masterVolume + dx * 0.1f, 0.0f, 1.0f); break;
-                case 6: app.settings.jumpToClimb = !app.settings.jumpToClimb; break;
-                case 7: app.settings.frustumCull = !app.settings.frustumCull; break;
-                case 8: app.settings.showPerfHud = !app.settings.showPerfHud; break;
+                case 5: app.settings.shadowQuality = std::clamp(app.settings.shadowQuality + dx, 0, 3); break;
+                case 6: app.settings.masterVolume = std::clamp(app.settings.masterVolume + dx * 0.1f, 0.0f, 1.0f); break;
+                case 7: app.settings.jumpToClimb = !app.settings.jumpToClimb; break;
+                case 8: app.settings.frustumCull = !app.settings.frustumCull; break;
+                case 9: app.settings.showPerfHud = !app.settings.showPerfHud; break;
                 default: break;
             }
         }
@@ -2648,16 +2846,17 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
             app.audio.playSfx(audio::kSfxUiClick, 0.8f);
             if (app.settingsCursor == 1) app.settings.invertY = !app.settings.invertY;
             else if (app.settingsCursor == 2) app.settings.invertX = !app.settings.invertX;
-            else if (app.settingsCursor == 6) app.settings.jumpToClimb = !app.settings.jumpToClimb;
-            else if (app.settingsCursor == 7) app.settings.frustumCull = !app.settings.frustumCull;
-            else if (app.settingsCursor == 8) app.settings.showPerfHud = !app.settings.showPerfHud;
-            else if (app.settingsCursor == 9) {
+            else if (app.settingsCursor == 5) app.settings.shadowQuality = (app.settings.shadowQuality + 1) % 4;
+            else if (app.settingsCursor == 7) app.settings.jumpToClimb = !app.settings.jumpToClimb;
+            else if (app.settingsCursor == 8) app.settings.frustumCull = !app.settings.frustumCull;
+            else if (app.settingsCursor == 9) app.settings.showPerfHud = !app.settings.showPerfHud;
+            else if (app.settingsCursor == 10) {
                 app.settings.firstLaunchDone = false;
                 app.settings.save();
                 app.overlay = Overlay::None;
                 app.state = AppState::FirstTimeSetup;
                 return;
-            } else if (app.settingsCursor == 10) {
+            } else if (app.settingsCursor == 11) {
                 app.settings.save();
                 app.overlay = app.overlayReturn;
                 return;
@@ -2704,7 +2903,7 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
 
     if (app.overlay == Overlay::Pause) {
         if (dy != 0) {
-            app.pauseCursor = (app.pauseCursor + dy + 6) % 6;
+            app.pauseCursor = (app.pauseCursor + dy + 8) % 8;
             app.audio.playSfx(audio::kSfxUiHover, 0.65f);
         }
         if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) {
@@ -2716,9 +2915,11 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
             app.audio.playSfx(audio::kSfxUiClick, 0.8f);
             switch (app.pauseCursor) {
                 case 0: app.overlay = Overlay::None; break;
-                case 1: app.settingsCursor = 0; app.overlayReturn = Overlay::Pause; app.overlay = Overlay::Settings; break;
-                case 2: app.player.flyMode = !app.player.flyMode; app.player.climbing = false; app.overlay = Overlay::None; break;
-                case 3:
+                case 1: app.overlayReturn = Overlay::Pause; app.overlay = Overlay::Passport; break;
+                case 2: app.settingsCursor = 0; app.overlayReturn = Overlay::Pause; app.overlay = Overlay::Settings; break;
+                case 3: app.overlayReturn = Overlay::Pause; app.overlay = Overlay::Controls; break;
+                case 4: app.player.flyMode = !app.player.flyMode; app.player.climbing = false; app.overlay = Overlay::None; break;
+                case 5:
                     if (app.scene.kind == SceneKind::Level0) {
                         startSceneTransition(app, SceneKind::Airport, AppState::Playing, "AIRPORT", "Loading Terminal...");
                     } else {
@@ -2727,7 +2928,7 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
                         startSceneTransition(app, SceneKind::Level0, AppState::Playing, "BOARDING FLIGHT", "Loading Level_0...");
                     }
                     break;
-                case 4:
+                case 6:
                     if (app.scene.kind == SceneKind::Level0) {
                         if (save::writeQuicksave(save::kQuicksavePath, app.activeIslandIdx, app.player.currentAscent,
                                                  app.player.feetPos, app.player.yaw, app.player.pitch, app.player.stamina,
@@ -2737,7 +2938,7 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
                     }
                     startSceneTransition(app, SceneKind::Title, AppState::Title, "TITLE", "Loading Beach...");
                     break;
-                case 5: app.shouldQuit = true; break;
+                case 7: app.shouldQuit = true; break;
             }
         }
         return;

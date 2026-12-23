@@ -90,25 +90,30 @@ float hash31(vec3 p)
 
 float sampleShadowPCF(vec4 lightPos, float ndl)
 {
+    float shScale = uSkyMid.w;
+    if (shScale <= 0.01)
+        return 1.0;
+
     vec3 proj = lightPos.xyz / max(lightPos.w, 1e-5);
-    vec2 uv = proj.xy * 0.5 + 0.5;
+    vec2 uv = (proj.xy * 0.5 + 0.5) * shScale;
     vec2 edge = abs(proj.xy);
     float boxFade = 1.0 - smoothstep(0.76, 0.96, max(edge.x, edge.y));
     if (boxFade <= 0.001 || proj.z <= 0.0 || proj.z >= 1.0)
         return 1.0;
 
-    // 1024x1024 tight 38m light-space snapped shadow map with fast 5-tap rotated PCF
+    // Sub-viewport shadow map (512/1024/1536 inside 1536x1536 atlas) with 5-tap rotated PCF
     float bias = max(0.0012 * (1.0 - ndl), 0.00032);
-    float texel = 1.35 / 1024.0;
+    float texel = 1.35 / 1536.0;
+    float maxUv = shScale - texel * 1.5;
     float ang = ign(gl_FragCoord.xy) * 6.2831853;
     float ca = cos(ang), sa = sin(ang);
     mat2 rot = mat2(ca, -sa, sa, ca);
 
-    float lit = (proj.z - bias <= texture(uShadowMap, uv).r) ? 1.0 : 0.0;
-    lit += (proj.z - bias <= texture(uShadowMap, uv + (rot * vec2( 0.86,  0.22)) * texel).r) ? 1.0 : 0.0;
-    lit += (proj.z - bias <= texture(uShadowMap, uv + (rot * vec2(-0.22,  0.86)) * texel).r) ? 1.0 : 0.0;
-    lit += (proj.z - bias <= texture(uShadowMap, uv + (rot * vec2(-0.86, -0.22)) * texel).r) ? 1.0 : 0.0;
-    lit += (proj.z - bias <= texture(uShadowMap, uv + (rot * vec2( 0.22, -0.86)) * texel).r) ? 1.0 : 0.0;
+    float lit = (proj.z - bias <= texture(uShadowMap, clamp(uv, vec2(texel), vec2(maxUv))).r) ? 1.0 : 0.0;
+    lit += (proj.z - bias <= texture(uShadowMap, clamp(uv + (rot * vec2( 0.86,  0.22)) * texel, vec2(texel), vec2(maxUv))).r) ? 1.0 : 0.0;
+    lit += (proj.z - bias <= texture(uShadowMap, clamp(uv + (rot * vec2(-0.22,  0.86)) * texel, vec2(texel), vec2(maxUv))).r) ? 1.0 : 0.0;
+    lit += (proj.z - bias <= texture(uShadowMap, clamp(uv + (rot * vec2(-0.86, -0.22)) * texel, vec2(texel), vec2(maxUv))).r) ? 1.0 : 0.0;
+    lit += (proj.z - bias <= texture(uShadowMap, clamp(uv + (rot * vec2( 0.22, -0.86)) * texel, vec2(texel), vec2(maxUv))).r) ? 1.0 : 0.0;
     return mix(1.0, lit * 0.20, boxFade);
 }
 
