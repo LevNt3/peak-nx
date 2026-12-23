@@ -58,7 +58,12 @@ enum ClipId : uint32_t {
     kSfxFlareOn = 33,
     kSfxPiton = 34,
     kSfxSummitWin = 35,
-    kClipCount = 36,
+    kAmbVolcano = 36,
+    kSfxFireCrackle = 37,
+    kSfxHazardSting = 38,
+    kSfxStepGrass = 39,
+    kSfxAirHorn = 40,
+    kClipCount = 41,
 };
 
 struct Header {

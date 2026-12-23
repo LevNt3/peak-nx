@@ -13,6 +13,7 @@ int main() {
     if (eng.loadPack(audioPath)) {
         assert(eng.clips[audio::kMusicTitle].valid && eng.clips[audio::kMusicTitle].pcm.size() > 240000);
         assert(eng.clips[audio::kSfxUiClick].valid && eng.clips[audio::kSfxUiClick].pcm.size() > 1000);
+        assert(eng.clips[audio::kAmbVolcano].valid && eng.clips[audio::kSfxHazardSting].valid);
         eng.setMusic(audio::kMusicTitle, 0.8f);
         eng.setAmbience(audio::kAmbBeach, 0.6f);
         eng.playSfx(audio::kSfxLuggageOpen, 1.0f, 1.0f, 0.25f);
@@ -21,7 +22,7 @@ int main() {
         int peakAbs = 0;
         for (int i = 0; i < 2048 * 2; ++i) peakAbs = std::max(peakAbs, std::abs(static_cast<int>(buf[i])));
         assert(peakAbs > 50 && peakAbs <= 32767);
-        std::printf("AUDIO TEST OK: 36 clips loaded, mixed peak=%d\n", peakAbs);
+        std::printf("AUDIO TEST OK: %u clips loaded, mixed peak=%d\n", audio::kClipCount, peakAbs);
     }
 
     // 2. RenderSpatialGrid: 10,000 instances binned into 64m cells, shadow & frustum query correctness
@@ -100,6 +101,15 @@ int main() {
     s.computePointLight({2.0f, 308.0f, 0.0f}, world, 1.0f, ptPos, ptCol);
     assert(std::fabs(ptPos[0] - 2.0f) < 1e-3f && ptPos[3] > 18.0f);
 
+    // Real hazard contact tests (Jellyfish poison sting + Volcanic Geyser launch + cooldown)
+    world.hazards.push_back({{20.0f, 2.5f, 0.0f}, pkwo::kHazardJellyfish, 1.6f, 0.0f});
+    world.hazards.push_back({{30.0f, 2.5f, 0.0f}, pkwo::kHazardGeyser, 2.4f, 0.0f});
+    assert(s.checkHazards(0.1f, {20.0f, 2.0f, 0.0f}, world) == game::SurvivalState::HazardHit::PoisonSting);
+    assert(s.poison > 0.10f);
+    assert(s.checkHazards(0.1f, {20.0f, 2.0f, 0.0f}, world) == game::SurvivalState::HazardHit::None); // cooldown active
+    assert(s.checkHazards(0.1f, {30.0f, 2.0f, 0.0f}, world) == game::SurvivalState::HazardHit::GeyserLaunch);
+    assert(s.heat > 0.05f);
+
     // Biome transition + Alpine cold + Pass-out + Summit flare win
     bool passedOut = false;
     bool bChg = s.update(0.1f, {0.0f, 620.0f, 0.0f}, world, baseStam, passedOut);
@@ -150,6 +160,20 @@ int main() {
         assert(p2.load(prPath) && p2.skinIdx == 5 && p2.totalSummits == 3 && p2.badgeCount() == 2);
         std::remove(prPath);
         std::printf("QUICKSAVE & PROFILE TEST OK\n");
+    }
+
+    // 5. Real packed PKWO v2 verification if level0.pkwo exists
+    {
+        game::WorldData realWorld;
+        if (realWorld.load("scratch/packed/level0.pkwo")) {
+            assert(realWorld.luggage.size() >= 100);
+            assert(realWorld.campfires.size() >= 3);
+            assert(realWorld.biomes.size() == 5);
+            assert(!realWorld.hazards.empty());
+            std::printf("PKWO V2 TEST OK: %zu luggage, %zu campfires, %zu biomes, %zu hazards\n",
+                        realWorld.luggage.size(), realWorld.campfires.size(),
+                        realWorld.biomes.size(), realWorld.hazards.size());
+        }
     }
     return 0;
 }

@@ -275,6 +275,7 @@ struct App {
     float wallTimerSec = 0.0f;
     std::string wallFinishMsg;
     float wallFinishTimer = 0.0f;
+    float fireCrackleTimer = 0.0f;
 
     AppState state = AppState::Pretitle;
     Overlay overlay = Overlay::None;
@@ -1227,6 +1228,31 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
             return;
         }
 
+        // Real island hazards: Jellyfish, Poison Spore Mushrooms, Volcanic Geysers, Spike Traps
+        auto hhit = app.survival.checkHazards(dt, p.feetPos, app.world);
+        if (hhit == game::SurvivalState::HazardHit::PoisonSting || hhit == game::SurvivalState::HazardHit::SpikeHurt) {
+            app.audio.playSfx(audio::kSfxHazardSting, 0.90f);
+            p.climbing = false;
+            p.vel.y = std::max(p.vel.y, 4.4f);
+        } else if (hhit == game::SurvivalState::HazardHit::GeyserLaunch) {
+            app.audio.playSfx(audio::kSfxCampfireIgnite, 0.65f, 1.35f);
+            app.audio.playSfx(audio::kSfxJump, 0.85f, 0.72f);
+            p.climbing = false;
+            p.grounded = false;
+            p.vel.y = 16.5f;
+        }
+
+        // Subtle periodic campfire crackle when standing beside a lit campfire
+        if (app.survival.nearLitCampfire) {
+            app.fireCrackleTimer -= dt;
+            if (app.fireCrackleTimer <= 0.0f) {
+                app.fireCrackleTimer = 1.65f;
+                app.audio.playSfx(audio::kSfxFireCrackle, 0.36f, 0.92f + 0.16f * std::sin(app.stateTime));
+            }
+        } else {
+            app.fireCrackleTimer = 0.25f;
+        }
+
         // Hotbar cycling (D-Pad Left/Right), Backpack (D-Pad Down), Use (Y), Drop (X)
         if (kDown & HidNpadButton_Left) {
             app.survival.activeSlot = (app.survival.activeSlot + 2) % 3;
@@ -1511,6 +1537,8 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
                 float pitch = 0.94f + stepToggle * 0.12f;
                 if (app.scene.kind == SceneKind::Airport) {
                     app.audio.playSfx(audio::kSfxStepFloor, 0.48f, pitch);
+                } else if (app.survival.currentBiome == 1) {
+                    app.audio.playSfx(audio::kSfxStepGrass, 0.52f, pitch);
                 } else if (p.feetPos.y < 35.0f) {
                     app.audio.playSfx(stepToggle ? audio::kSfxStepSand1 : audio::kSfxStepSand2, 0.55f, pitch);
                 } else {
@@ -2532,9 +2560,17 @@ void renderFrame(App& app, float dt) {
 
             const float t = app.stateTime;
             if (app.scene.kind == SceneKind::Level0) {
-                // Lit campfire flames & rising ember sparks
+                // Lit campfire flames, rising ember sparks & tall smoke beacon column
                 for (const auto& cf : app.world.campfires) {
-                    if (!cf.lit) continue;
+                    if (!cf.lit) {
+                        // Faint cool beacon ring on unlit campfires when within 120m so checkpoints are readable
+                        m3d::Vec3 d = cf.pos - camPos;
+                        if (m3d::dot(d, d) < 120.0f * 120.0f) {
+                            float ph = std::fmod(t * 0.35f, 1.0f);
+                            drawFx(fx::WorldFxMeshes::makeTRS({cf.pos.x, cf.pos.y + 1.2f + ph * 8.0f, cf.pos.z}, t * 0.7f, {0.55f + ph * 0.8f, 0.55f, 0.55f + ph * 0.8f}), 0.74f, 0.78f, 0.80f, false, false);
+                        }
+                        continue;
+                    }
                     float fl = 0.85f + 0.25f * std::sin(t * 14.0f);
                     drawFx(fx::WorldFxMeshes::makeTRS({cf.pos.x, cf.pos.y + 0.2f, cf.pos.z}, t * 1.8f, {0.95f, 1.55f * fl, 0.95f}), 1.0f, 0.36f, 0.05f, true, true);
                     drawFx(fx::WorldFxMeshes::makeTRS({cf.pos.x, cf.pos.y + 0.3f, cf.pos.z}, -t * 2.5f, {0.55f, 1.15f * fl, 0.55f}), 1.0f, 0.82f, 0.18f, true, true);
@@ -2543,6 +2579,31 @@ void renderFrame(App& app, float dt) {
                         float ex = cf.pos.x + std::sin(t * 3.0f + e * 2.1f) * 0.45f;
                         float ez = cf.pos.z + std::cos(t * 2.7f + e * 1.9f) * 0.45f;
                         drawFx(fx::WorldFxMeshes::makeTRS({ex, cf.pos.y + 0.6f + ph * 3.2f, ez}, t * 4.0f, {0.10f, 0.10f, 0.10f}), 1.0f, 0.65f, 0.12f, true, false);
+                    }
+                    // Rising campfire smoke puffs visible from afar
+                    for (int s = 0; s < 4; ++s) {
+                        float ph = std::fmod(t * 0.22f + s * 0.25f, 1.0f);
+                        float sx = cf.pos.x + std::sin(t * 0.8f + s * 1.7f) * (0.4f + ph * 1.8f);
+                        float sz = cf.pos.z + std::cos(t * 0.7f + s * 1.4f) * (0.4f + ph * 1.8f);
+                        float szS = 0.65f + ph * 2.2f;
+                        drawFx(fx::WorldFxMeshes::makeTRS({sx, cf.pos.y + 2.0f + ph * 24.0f, sz}, t * 0.6f + s, {szS, szS * 0.75f, szS}), 0.62f, 0.64f, 0.66f, false, false);
+                    }
+                }
+                // Nearby real hazard VFX cues (Volcanic Geyser steam plumes & Poison Spore motes)
+                for (const auto& hz : app.world.hazards) {
+                    m3d::Vec3 d = hz.pos - camPos;
+                    float d2 = m3d::dot(d, d);
+                    if (hz.kind == pkwo::kHazardGeyser && d2 < 60.0f * 60.0f) {
+                        for (int p = 0; p < 2; ++p) {
+                            float ph = std::fmod(t * 1.15f + p * 0.5f + hz.pos.x * 0.13f, 1.0f);
+                            float sc = 0.45f + ph * 1.25f;
+                            drawFx(fx::WorldFxMeshes::makeTRS({hz.pos.x, hz.pos.y + 0.4f + ph * 7.5f, hz.pos.z}, t * 2.0f + p, {sc, sc * 1.2f, sc}), 0.86f, 0.90f, 0.92f, true, false);
+                        }
+                    } else if (hz.kind == pkwo::kHazardPoisonSpore && d2 < 32.0f * 32.0f) {
+                        float ph = std::fmod(t * 0.7f + hz.pos.z * 0.17f, 1.0f);
+                        float ox = std::sin(t * 2.3f + hz.pos.x) * 0.55f;
+                        float oz = std::cos(t * 2.1f + hz.pos.z) * 0.55f;
+                        drawFx(fx::WorldFxMeshes::makeTRS({hz.pos.x + ox, hz.pos.y + 0.5f + ph * 2.4f, hz.pos.z + oz}, t * 3.0f, {0.22f, 0.22f, 0.22f}), 0.68f, 0.26f, 0.94f, true, false);
                     }
                 }
                 // Deployed climbable ropes (anchor knot + hanging braided rope line)

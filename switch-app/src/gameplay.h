@@ -115,10 +115,18 @@ struct ActiveFlare {
     float timeLeft = 45.0f;
 };
 
+struct HazardState {
+    m3d::Vec3 pos;
+    uint32_t kind = 0; // pkwo::HazardKind
+    float radius = 1.8f;
+    float cooldown = 0.0f;
+};
+
 struct WorldData {
     std::vector<LuggageState> luggage;
     std::vector<CampfireState> campfires;
     std::vector<pkwo::BiomeDesc> biomes;
+    std::vector<HazardState> hazards;
     m3d::Vec3 peakPos{-2.8f, 1058.8f, 1330.7f};
     bool loaded = false;
 
@@ -126,6 +134,7 @@ struct WorldData {
         luggage.clear();
         campfires.clear();
         biomes.clear();
+        hazards.clear();
         loaded = false;
     }
 
@@ -153,7 +162,7 @@ struct WorldData {
         biomes.push_back(makeB("SHORE",   -50.0f, 0.40f,0.78f,0.80f, 0.64f,0.89f,0.87f, 0.86f,0.95f,0.91f, 1.68f,1.48f,1.06f, 0.36f,0.45f,0.47f, 1.00f, 0.0000f, 4, 2));
         biomes.push_back(makeB("TROPICS", 307.7f, 0.30f,0.72f,0.68f, 0.56f,0.86f,0.76f, 0.78f,0.92f,0.82f, 1.58f,1.46f,1.02f, 0.30f,0.44f,0.38f, 0.86f, 0.0000f, 5, 9));
         biomes.push_back(makeB("ALPINE",  586.9f, 0.28f,0.56f,0.82f, 0.58f,0.78f,0.92f, 0.86f,0.92f,0.97f, 1.55f,1.48f,1.32f, 0.34f,0.44f,0.56f, 0.78f, 0.0018f, 6, 10));
-        biomes.push_back(makeB("CALDERA", 878.8f, 0.46f,0.24f,0.22f, 0.76f,0.42f,0.26f, 0.90f,0.62f,0.38f, 1.75f,1.15f,0.72f, 0.42f,0.28f,0.24f, 0.72f, 0.0000f, 7, 10));
+        biomes.push_back(makeB("CALDERA", 878.8f, 0.46f,0.24f,0.22f, 0.76f,0.42f,0.26f, 0.90f,0.62f,0.38f, 1.75f,1.15f,0.72f, 0.42f,0.28f,0.24f, 0.72f, 0.0000f, 7, 36));
         biomes.push_back(makeB("THE PEAK",953.8f, 0.34f,0.70f,0.88f, 0.72f,0.90f,0.96f, 0.94f,0.96f,0.92f, 1.78f,1.62f,1.24f, 0.40f,0.48f,0.54f, 1.25f, 0.0012f, 8, 11));
     }
 
@@ -167,7 +176,7 @@ struct WorldData {
         pkwo::Header hdr{};
         if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 ||
             std::memcmp(hdr.magic, "PKWO", 4) != 0 ||
-            hdr.version != pkwo::kVersion) {
+            (hdr.version != 1 && hdr.version != pkwo::kVersion)) {
             std::fclose(f);
             initFallbackBiomes();
             return false;
@@ -179,6 +188,18 @@ struct WorldData {
         if (hdr.campfire_count > 0) std::fread(cds.data(), sizeof(pkwo::CampfireDesc), hdr.campfire_count, f);
         biomes.resize(hdr.biome_count);
         if (hdr.biome_count > 0) std::fread(biomes.data(), sizeof(pkwo::BiomeDesc), hdr.biome_count, f);
+        if (hdr.version >= 2) {
+            pkwo::HazardTail ht{};
+            if (std::fread(&ht, sizeof(ht), 1, f) == 1 && ht.hazard_count > 0 && ht.hazard_count <= 1024) {
+                std::vector<pkwo::HazardDesc> hds(ht.hazard_count);
+                if (std::fread(hds.data(), sizeof(pkwo::HazardDesc), ht.hazard_count, f) == ht.hazard_count) {
+                    hazards.reserve(hds.size());
+                    for (const auto& h : hds) {
+                        hazards.push_back({{h.pos[0], h.pos[1], h.pos[2]}, h.kind, h.radius, 0.0f});
+                    }
+                }
+            }
+        }
         std::fclose(f);
 
         luggage.reserve(lds.size());
@@ -283,6 +304,7 @@ struct SurvivalState {
     int nearDroppedIdx = -1;
     int nearPitonIdx = -1;
     bool nearSummit = false;
+    bool nearLitCampfire = false;
     std::string toastText;
     float toastTimer = 0.0f;
     std::string biomeBanner;
@@ -621,6 +643,52 @@ struct SurvivalState {
         }
     }
 
+    enum class HazardHit {
+        None,
+        PoisonSting,
+        SpikeHurt,
+        GeyserLaunch,
+    };
+
+    HazardHit checkHazards(float dt, const m3d::Vec3& playerPos, WorldData& world) {
+        if (passOutTimer > 0.0f) return HazardHit::None;
+        HazardHit hit = HazardHit::None;
+        const float ascMul = (currentAscent >= 6) ? 1.35f : (currentAscent < 0 ? 0.65f : 1.0f);
+        m3d::Vec3 body = {playerPos.x, playerPos.y + 0.75f, playerPos.z};
+        for (auto& h : world.hazards) {
+            if (h.cooldown > 0.0f) {
+                h.cooldown = std::max(0.0f, h.cooldown - dt);
+                continue;
+            }
+            m3d::Vec3 d = body - h.pos;
+            float r = std::max(1.0f, h.radius);
+            if (m3d::dot(d, d) > r * r) continue;
+            h.cooldown = 3.5f;
+            if (h.kind == pkwo::kHazardJellyfish) {
+                poison = std::clamp(poison + 0.16f * ascMul, 0.0f, 1.0f);
+                hurtFlashTimer = 0.40f;
+                showToast("JELLYFISH STING! (+POISON)", 2.2f);
+                hit = HazardHit::PoisonSting;
+            } else if (h.kind == pkwo::kHazardPoisonSpore) {
+                poison = std::clamp(poison + 0.22f * ascMul, 0.0f, 1.0f);
+                hurtFlashTimer = 0.40f;
+                showToast("POISON SPORE CLOUD! (+POISON)", 2.2f);
+                hit = HazardHit::PoisonSting;
+            } else if (h.kind == pkwo::kHazardGeyser) {
+                heat = std::clamp(heat + 0.10f * ascMul, 0.0f, 1.0f);
+                showToast("VOLCANIC GEYSER LAUNCH!", 2.0f);
+                hit = HazardHit::GeyserLaunch;
+            } else if (h.kind == pkwo::kHazardSpikes) {
+                injury = std::clamp(injury + 0.16f * ascMul, 0.0f, 1.0f);
+                hurtFlashTimer = 0.45f;
+                showToast("SPIKE TRAP! (+INJURY)", 2.2f);
+                hit = HazardHit::SpikeHurt;
+            }
+            break;
+        }
+        return hit;
+    }
+
     // Per-frame tick in Level_0: hunger, cold, heat, poison decay, day/night sky, proximity checks
     bool update(float dt, const m3d::Vec3& playerPos, WorldData& world, float& baseStamina, bool& passedOutNow) {
         passedOutNow = false;
@@ -706,6 +774,7 @@ struct SurvivalState {
             if (world.campfires[i].lit && d2 < 10.0f * 10.0f) warmedByFire = true;
         }
         if (warmedByFire) coldDelta -= 0.06f;
+        nearLitCampfire = warmedByFire;
 
         nearDroppedIdx = -1;
         float bestDropD2 = 2.8f * 2.8f;

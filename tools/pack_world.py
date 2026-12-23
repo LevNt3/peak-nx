@@ -23,11 +23,15 @@ HEADER_FMT   = "<4s4I3f"       # 32 bytes
 LUGGAGE_FMT  = "<3f3I"         # 24 bytes
 CAMPFIRE_FMT = "<3f3I"         # 24 bytes
 BIOME_FMT    = "<16s2f15f2f2I" # 100 bytes
+HAZ_TAIL_FMT = "<2I"           # 8 bytes
+HAZARD_FMT   = "<3fIfI"        # 24 bytes
 
 assert struct.calcsize(HEADER_FMT) == 32
 assert struct.calcsize(LUGGAGE_FMT) == 24
 assert struct.calcsize(CAMPFIRE_FMT) == 24
 assert struct.calcsize(BIOME_FMT) == 100
+assert struct.calcsize(HAZ_TAIL_FMT) == 8
+assert struct.calcsize(HAZARD_FMT) == 24
 
 
 def qmul(q: tuple[float, float, float, float], v: tuple[float, float, float]) -> tuple[float, float, float]:
@@ -114,6 +118,7 @@ def pack_world(out_path: Path, level_idx: int = 0) -> None:
 
     raw_luggage: list[tuple[str, tuple[float, float, float], int]] = []
     raw_campfires: list[tuple[str, tuple[float, float, float], int]] = []
+    raw_hazards: list[tuple[str, tuple[float, float, float], int]] = []
     peak_candidates: list[tuple[float, str, tuple[float, float, float]]] = []
     segment_roots: list[tuple[str, tuple[float, float, float]]] = []
 
@@ -141,6 +146,22 @@ def pack_world(out_path: Path, level_idx: int = 0) -> None:
                 elif "med" in nl or "first" in nl or "heal" in nl:
                     kind = 3
                 raw_luggage.append((nm, p, kind))
+        elif nl == "slipperyjellyfish" or "urchin" in nl:
+            p, ok = world_pos_and_active(tp)
+            if ok and -10.0 <= p[1] <= 2500.0:
+                raw_hazards.append((nm, p, 0))
+        elif nl in ("jungle_sporemushroomexplo", "spore cloud", "poisonmush_autolod spores variant"):
+            p, ok = world_pos_and_active(tp)
+            if ok and -10.0 <= p[1] <= 2500.0:
+                raw_hazards.append((nm, p, 1))
+        elif nl == "geyser":
+            p, ok = world_pos_and_active(tp)
+            if ok and -10.0 <= p[1] <= 2500.0:
+                raw_hazards.append((nm, p, 2))
+        elif nl == "floorspikes" or nl.startswith("spiketrap"):
+            p, ok = world_pos_and_active(tp)
+            if ok and -10.0 <= p[1] <= 2500.0:
+                raw_hazards.append((nm, p, 3))
         if any(k in nl for k in ("thepeak", "the peak", "peak_flag", "summit", "helicopter", "flare_spot", "rescue", "respawnthepeak")):
             p, ok = world_pos_and_active(tp)
             if ok and p[1] > 200.0:
@@ -166,6 +187,10 @@ def pack_world(out_path: Path, level_idx: int = 0) -> None:
     campfires = dedupe_points(sorted(raw_campfires, key=lambda x: -x[1][1]), 45.0)
     campfires.sort(key=lambda x: x[1][1])
     luggage = dedupe_points(sorted(raw_luggage, key=lambda x: x[1][1]), 2.2)
+    hazards = dedupe_points(sorted(raw_hazards, key=lambda x: x[1][1]), 3.5)
+    if len(hazards) > 320:
+        step = len(hazards) / 320.0
+        hazards = [hazards[int(i * step)] for i in range(320)]
 
     # Determine Peak/Summit coordinates (highest valid peak marker or highest campfire/terrain point)
     if peak_candidates:
@@ -201,7 +226,7 @@ def pack_world(out_path: Path, level_idx: int = 0) -> None:
         ("SHORE",   -50.0,            -9999.0, (0.40, 0.78, 0.80), (0.64, 0.89, 0.87), (0.86, 0.95, 0.91), (1.68, 1.48, 1.06), (0.36, 0.45, 0.47), 1.00, 0.0000, 4, 2),
         ("TROPICS", cf_y(0, 305.0),   -9999.0, (0.30, 0.72, 0.68), (0.56, 0.86, 0.76), (0.78, 0.92, 0.82), (1.58, 1.46, 1.02), (0.30, 0.44, 0.38), 0.86, 0.0000, 5, 9),
         ("ALPINE",  cf_y(1, 585.0),   -9999.0, (0.28, 0.56, 0.82), (0.58, 0.78, 0.92), (0.86, 0.92, 0.97), (1.55, 1.48, 1.32), (0.34, 0.44, 0.56), 0.78, 0.0018, 6, 10),
-        ("CALDERA", cf_y(2, 820.0),   -9999.0, (0.46, 0.24, 0.22), (0.76, 0.42, 0.26), (0.90, 0.62, 0.38), (1.75, 1.15, 0.72), (0.42, 0.28, 0.24), 0.72, 0.0000, 7, 10),
+        ("CALDERA", cf_y(2, 820.0),   -9999.0, (0.46, 0.24, 0.22), (0.76, 0.42, 0.26), (0.90, 0.62, 0.38), (1.75, 1.15, 0.72), (0.42, 0.28, 0.24), 0.72, 0.0000, 7, 36),
         ("THE PEAK",max(cf_y(3, 990.0), peak_pos[1] - 110.0), -9999.0, (0.34, 0.70, 0.88), (0.72, 0.90, 0.96), (0.94, 0.96, 0.92), (1.78, 1.62, 1.24), (0.40, 0.48, 0.54), 1.25, 0.0012, 8, 11),
     ]
 
@@ -212,7 +237,7 @@ def pack_world(out_path: Path, level_idx: int = 0) -> None:
 
     out = bytearray()
     out.extend(struct.pack(
-        HEADER_FMT, b"PKWO", 1,
+        HEADER_FMT, b"PKWO", 2,
         len(luggage), len(campfires), len(biomes),
         peak_pos[0], peak_pos[1], peak_pos[2],
     ))
@@ -228,20 +253,31 @@ def pack_world(out_path: Path, level_idx: int = 0) -> None:
             *st, *sm, *sh, *sc, *amb,
             fmul, cr, mus, aclip,
         ))
+    HAZ_RAD = (1.6, 2.2, 2.4, 1.6)
+    out.extend(struct.pack(HAZ_TAIL_FMT, len(hazards), 0))
+    for nm, p, kind in hazards:
+        rad = HAZ_RAD[kind] if 0 <= kind < len(HAZ_RAD) else 1.8
+        out.extend(struct.pack(HAZARD_FMT, p[0], p[1], p[2], kind, rad, 0))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(out)
-    print(f"\nWrote {out_path} ({len(out)} B: {len(luggage)} luggage, {len(campfires)} campfires, {len(biomes)} biomes)")
+    print(f"\nWrote {out_path} ({len(out)} B: {len(luggage)} luggage, {len(campfires)} campfires, {len(biomes)} biomes, {len(hazards)} hazards)")
 
 
 def verify_pkwo(path: Path) -> None:
     d = path.read_bytes()
     magic, ver, lc, cc, bc, px, py, pz = struct.unpack_from(HEADER_FMT, d, 0)
-    assert magic == b"PKWO" and ver == 1
-    expected = 32 + lc * 24 + cc * 24 + bc * 100
+    assert magic == b"PKWO" and ver in (1, 2)
+    base_sz = 32 + lc * 24 + cc * 24 + bc * 100
+    hc = 0
+    if ver >= 2:
+        hc, _ = struct.unpack_from(HAZ_TAIL_FMT, d, base_sz)
+        expected = base_sz + 8 + hc * 24
+    else:
+        expected = base_sz
     assert len(d) == expected, f"size mismatch {len(d)} != {expected}"
     assert bc >= 1 and math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)
-    print(f"VERIFY OK: {path.name} ({len(d)} B, luggage={lc}, campfires={cc}, biomes={bc}, peak=({px:.1f},{py:.1f},{pz:.1f}))")
+    print(f"VERIFY OK: {path.name} ({len(d)} B, v{ver}, luggage={lc}, campfires={cc}, biomes={bc}, hazards={hc}, peak=({px:.1f},{py:.1f},{pz:.1f}))")
 
 
 def main() -> None:

@@ -70,6 +70,11 @@ CLIP_MANIFEST: list[tuple[int, str, str, int, bool, float]] = [
     (33, "resources.assets",     "Au_FlareOn",                   CODEC_PCM16,     False,  4.5),
     (34, "resources.assets",     "Au_MetalPoleGrab",             CODEC_PCM16,     False,  2.5),
     (35, "resources.assets",     "Music Stinger Shore Sunrise 1", CODEC_IMA_ADPCM, False, 20.0),
+    (36, "resources.assets",     "Au_Ambience_Inside_Vulcano",   CODEC_IMA_ADPCM, True,  20.0),
+    (37, "resources.assets",     "Au_Fire_Small",                CODEC_PCM16,     False,  1.2),
+    (38, "resources.assets",     "Au_Thorn2",                    CODEC_PCM16,     False,  1.2),
+    (39, "resources.assets",     "Au_Step_Grass_Base",           CODEC_PCM16,     False,  1.0),
+    (40, "resources.assets",     "Au_AirHorn",                   CODEC_PCM16,     False,  2.0),
 ]
 
 IMA_INDEX_TABLE = (-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8)
