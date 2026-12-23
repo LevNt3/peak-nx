@@ -22,8 +22,9 @@ from typing import Any
 from PIL import Image
 import UnityPy
 from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
+from peak_paths import find_peak_data
 
-PEAK_DATA = Path("/mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data")
+PEAK_DATA = find_peak_data()
 
 HEADER_FMT = "<4s9I2f"   # 48 bytes
 GLYPH_FMT  = "<9f"       # 36 bytes
@@ -95,6 +96,12 @@ TAG_ICON_PITON = 52
 TAG_ICON_FLARE = 53
 TAG_ICON_LANTERN = 54
 TAG_ICON_BERRY = 55
+TAG_ICON_POISON = 56
+TAG_ICON_HEAT = 57
+TAG_ICON_BACKPACK = 58
+TAG_ICON_ANTIDOTE = 59
+TAG_ICON_CUREALL = 60
+TAG_ICON_SPORTSDRINK = 61
 
 GROUP_NONE = 0
 GROUP_TITLE_HOST = 1
@@ -785,6 +792,12 @@ def pack_ui(out_path: Path) -> None:
         (TAG_ICON_FLARE,       "Texture2D", "Flare"),
         (TAG_ICON_LANTERN,     "Texture2D", "Lantern"),
         (TAG_ICON_BERRY,       "Texture2D", "Apple Berry Red"),
+        (TAG_ICON_POISON,      "Sprite",    "IC_Poison"),
+        (TAG_ICON_HEAT,        "Sprite",    "IC_Heat"),
+        (TAG_ICON_BACKPACK,    "Texture2D", "Backpack"),
+        (TAG_ICON_ANTIDOTE,    "Texture2D", "Antidote"),
+        (TAG_ICON_CUREALL,     "Texture2D", "Cure-All"),
+        (TAG_ICON_SPORTSDRINK, "Texture2D", "Sports Drink"),
     ]
     for tag_id, otype, name in hud_sprite_specs:
         if otype == "Sprite":

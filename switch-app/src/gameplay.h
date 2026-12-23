@@ -25,7 +25,11 @@ enum class ItemId : uint8_t {
     Bandage,
     FirstAidKit,
     EnergyDrink,
+    SportsDrink,
+    Antidote,
+    CureAll,
     Piton,
+    RopeSpool,
     Flare,
     Lantern,
     Count,
@@ -40,25 +44,31 @@ struct ItemDef {
     float hungerHeal;
     float injuryHeal;
     float coldHeal;
+    float poisonHeal;
+    float heatHeal;
     float extraStamGain;
-    bool consumable;
+    float color[3]; // 3D held/dropped tint
 };
 
 inline const ItemDef& getItemDef(ItemId id) {
     static constexpr ItemDef kDefs[] = {
-        {ItemId::None,              "",                   "",      0,                          0, 0.00f, 0.00f, 0.00f, 0.00f, false},
-        {ItemId::TrailMix,          "TRAIL MIX",          "EAT",   pkui::kTagIconTrailMix,     1, 0.25f, 0.00f, 0.00f, 0.20f, true},
-        {ItemId::GranolaBar,        "GRANOLA BAR",        "EAT",   pkui::kTagIconGranola,      1, 0.35f, 0.00f, 0.00f, 0.15f, true},
-        {ItemId::Marshmallow,       "MARSHMALLOW",        "EAT",   pkui::kTagIconMarshmallow,  1, 0.18f, 0.00f, 0.00f, 0.10f, true},
-        {ItemId::CookedMarshmallow, "ROASTED MALLOW",     "EAT",   pkui::kTagIconMarshmallow,  1, 0.50f, 0.00f, 0.25f, 0.40f, true},
-        {ItemId::Coconut,           "COCONUT HALF",       "EAT",   pkui::kTagIconCoconut,      2, 0.30f, 0.00f, 0.00f, 0.18f, true},
-        {ItemId::AppleBerry,        "CRISP BERRY",        "EAT",   pkui::kTagIconBerry,        1, 0.22f, 0.00f, 0.00f, 0.12f, true},
-        {ItemId::Bandage,           "BANDAGES",           "HEAL",  pkui::kTagIconBandage,      1, 0.00f, 0.35f, 0.00f, 0.00f, true},
-        {ItemId::FirstAidKit,       "FIRST AID KIT",      "HEAL",  pkui::kTagIconMedkit,       3, 0.00f, 0.85f, 0.00f, 0.15f, true},
-        {ItemId::EnergyDrink,       "ENERGY DRINK",       "DRINK", pkui::kTagIconEnergyDrink,  1, 0.05f, 0.00f, 0.00f, 0.60f, true},
-        {ItemId::Piton,             "CLIMBING PITON",     "ANCHOR",pkui::kTagIconPiton,        2, 0.00f, 0.00f, 0.00f, 0.00f, true},
-        {ItemId::Flare,             "SIGNAL FLARE",       "IGNITE",pkui::kTagIconFlare,        1, 0.00f, 0.00f, 0.20f, 0.00f, true},
-        {ItemId::Lantern,           "CAMP LANTERN",       "WARM",  pkui::kTagIconLantern,      2, 0.00f, 0.00f, 0.35f, 0.00f, false},
+        {ItemId::None,              "",               "",       0,                           0, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, {0.5f, 0.5f, 0.5f}},
+        {ItemId::TrailMix,          "TRAIL MIX",      "EAT",    pkui::kTagIconTrailMix,      1, 0.25f, 0.00f, 0.00f, 0.00f, 0.00f, 0.20f, {0.68f, 0.44f, 0.22f}},
+        {ItemId::GranolaBar,        "GRANOLA BAR",    "EAT",    pkui::kTagIconGranola,       1, 0.35f, 0.00f, 0.00f, 0.00f, 0.00f, 0.15f, {0.78f, 0.56f, 0.24f}},
+        {ItemId::Marshmallow,       "MARSHMALLOW",    "EAT",    pkui::kTagIconMarshmallow,   1, 0.18f, 0.00f, 0.00f, 0.00f, 0.00f, 0.10f, {0.96f, 0.94f, 0.90f}},
+        {ItemId::CookedMarshmallow, "ROASTED MALLOW", "EAT",    pkui::kTagIconMarshmallow,   1, 0.52f, 0.00f, 0.28f, 0.00f, 0.00f, 0.42f, {0.82f, 0.52f, 0.22f}},
+        {ItemId::Coconut,           "COCONUT HALF",   "EAT",    pkui::kTagIconCoconut,       2, 0.30f, 0.00f, 0.00f, 0.00f, 0.12f, 0.18f, {0.42f, 0.28f, 0.16f}},
+        {ItemId::AppleBerry,        "CRISP BERRY",    "EAT",    pkui::kTagIconBerry,         1, 0.22f, 0.00f, 0.00f, 0.00f, 0.10f, 0.12f, {0.85f, 0.18f, 0.18f}},
+        {ItemId::Bandage,           "BANDAGES",       "HEAL",   pkui::kTagIconBandage,       1, 0.00f, 0.35f, 0.00f, 0.00f, 0.00f, 0.00f, {0.92f, 0.90f, 0.86f}},
+        {ItemId::FirstAidKit,       "FIRST AID KIT",  "HEAL",   pkui::kTagIconMedkit,        3, 0.00f, 0.85f, 0.00f, 0.35f, 0.00f, 0.15f, {0.90f, 0.20f, 0.18f}},
+        {ItemId::EnergyDrink,       "ENERGY DRINK",   "DRINK",  pkui::kTagIconEnergyDrink,   1, 0.05f, 0.00f, 0.00f, 0.00f, 0.15f, 0.60f, {0.20f, 0.82f, 0.35f}},
+        {ItemId::SportsDrink,       "SPORTS DRINK",   "DRINK",  pkui::kTagIconSportsDrink,   1, 0.10f, 0.00f, 0.00f, 0.00f, 0.45f, 0.48f, {0.18f, 0.62f, 0.96f}},
+        {ItemId::Antidote,          "ANTIDOTE",       "CURE",   pkui::kTagIconAntidote,      1, 0.00f, 0.00f, 0.00f, 1.00f, 0.00f, 0.05f, {0.55f, 0.26f, 0.88f}},
+        {ItemId::CureAll,           "CURE-ALL",       "CURE",   pkui::kTagIconCureAll,       2, 0.15f, 1.00f, 1.00f, 1.00f, 1.00f, 0.25f, {0.96f, 0.82f, 0.28f}},
+        {ItemId::Piton,             "CLIMBING PITON", "ANCHOR", pkui::kTagIconPiton,         2, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, {0.65f, 0.68f, 0.72f}},
+        {ItemId::RopeSpool,         "ROPE SPOOL",     "DEPLOY", pkui::kTagIconPiton,         3, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, {0.74f, 0.60f, 0.36f}},
+        {ItemId::Flare,             "SIGNAL FLARE",   "IGNITE", pkui::kTagIconFlare,         1, 0.00f, 0.00f, 0.25f, 0.00f, 0.00f, 0.00f, {0.95f, 0.22f, 0.16f}},
+        {ItemId::Lantern,           "CAMP LANTERN",   "WARM",   pkui::kTagIconLantern,       2, 0.00f, 0.00f, 0.35f, 0.00f, 0.00f, 0.00f, {0.95f, 0.68f, 0.20f}},
     };
     uint8_t idx = static_cast<uint8_t>(id);
     if (idx >= static_cast<uint8_t>(ItemId::Count)) return kDefs[0];
@@ -84,11 +94,32 @@ struct CampfireState {
     bool lit = false;
 };
 
+struct DroppedItem {
+    m3d::Vec3 pos;
+    ItemId id = ItemId::None;
+    float bobPhase = 0.0f;
+};
+
+struct DeployedRope {
+    m3d::Vec3 topPos;
+    float length = 18.0f; // Hangs downward along -Y from topPos
+};
+
+struct PlacedPiton {
+    m3d::Vec3 pos;
+    m3d::Vec3 normal;
+};
+
+struct ActiveFlare {
+    m3d::Vec3 pos;
+    float timeLeft = 45.0f;
+};
+
 struct WorldData {
     std::vector<LuggageState> luggage;
     std::vector<CampfireState> campfires;
     std::vector<pkwo::BiomeDesc> biomes;
-    m3d::Vec3 peakPos{0.0f, 950.0f, 1400.0f};
+    m3d::Vec3 peakPos{-2.8f, 1058.8f, 1330.7f};
     bool loaded = false;
 
     void clear() {
@@ -120,10 +151,10 @@ struct WorldData {
             return b;
         };
         biomes.push_back(makeB("SHORE",   -50.0f, 0.40f,0.78f,0.80f, 0.64f,0.89f,0.87f, 0.86f,0.95f,0.91f, 1.68f,1.48f,1.06f, 0.36f,0.45f,0.47f, 1.00f, 0.0000f, 4, 2));
-        biomes.push_back(makeB("TROPICS", 165.0f, 0.30f,0.72f,0.68f, 0.56f,0.86f,0.76f, 0.78f,0.92f,0.82f, 1.58f,1.46f,1.02f, 0.30f,0.44f,0.38f, 0.86f, 0.0000f, 5, 9));
-        biomes.push_back(makeB("ALPINE",  370.0f, 0.28f,0.56f,0.82f, 0.58f,0.78f,0.92f, 0.86f,0.92f,0.97f, 1.55f,1.48f,1.32f, 0.34f,0.44f,0.56f, 0.78f, 0.0018f, 6, 10));
-        biomes.push_back(makeB("CALDERA", 600.0f, 0.46f,0.24f,0.22f, 0.76f,0.42f,0.26f, 0.90f,0.62f,0.38f, 1.75f,1.15f,0.72f, 0.42f,0.28f,0.24f, 0.72f, 0.0000f, 7, 10));
-        biomes.push_back(makeB("THE PEAK",820.0f, 0.34f,0.70f,0.88f, 0.72f,0.90f,0.96f, 0.94f,0.96f,0.92f, 1.78f,1.62f,1.24f, 0.40f,0.48f,0.54f, 1.25f, 0.0012f, 8, 11));
+        biomes.push_back(makeB("TROPICS", 307.7f, 0.30f,0.72f,0.68f, 0.56f,0.86f,0.76f, 0.78f,0.92f,0.82f, 1.58f,1.46f,1.02f, 0.30f,0.44f,0.38f, 0.86f, 0.0000f, 5, 9));
+        biomes.push_back(makeB("ALPINE",  586.9f, 0.28f,0.56f,0.82f, 0.58f,0.78f,0.92f, 0.86f,0.92f,0.97f, 1.55f,1.48f,1.32f, 0.34f,0.44f,0.56f, 0.78f, 0.0018f, 6, 10));
+        biomes.push_back(makeB("CALDERA", 878.8f, 0.46f,0.24f,0.22f, 0.76f,0.42f,0.26f, 0.90f,0.62f,0.38f, 1.75f,1.15f,0.72f, 0.42f,0.28f,0.24f, 0.72f, 0.0000f, 7, 10));
+        biomes.push_back(makeB("THE PEAK",953.8f, 0.34f,0.70f,0.88f, 0.72f,0.90f,0.96f, 0.94f,0.96f,0.92f, 1.78f,1.62f,1.24f, 0.40f,0.48f,0.54f, 1.25f, 0.0012f, 8, 11));
     }
 
     bool load(const char* path) {
@@ -179,23 +210,25 @@ struct SkyPalette {
     float sunCol[3] = {1.68f, 1.48f, 1.06f};
     float ambSky[3] = {0.36f, 0.45f, 0.47f};
     float fogMul = 1.0f;
+    float nightFactor = 0.0f;
 
-    void lerpToward(const pkwo::BiomeDesc& target, float dayWarmth, float nightFactor, float t) {
+    void lerpToward(const pkwo::BiomeDesc& target, float dayWarmth, float nightF, float t) {
         auto mix3 = [&](float dst[3], const float src[3], float rMul, float gMul, float bMul) {
             dst[0] += (src[0] * rMul - dst[0]) * t;
             dst[1] += (src[1] * gMul - dst[1]) * t;
             dst[2] += (src[2] * bMul - dst[2]) * t;
         };
-        float nDim = 1.0f - nightFactor * 0.65f;
+        nightFactor += (nightF - nightFactor) * t;
+        float nDim = 1.0f - nightF * 0.72f;
         float wR = 1.0f + dayWarmth * 0.16f;
         float wG = 1.0f - dayWarmth * 0.08f;
         float wB = 1.0f - dayWarmth * 0.24f;
-        mix3(skyTop, target.sky_top, nDim * wR, nDim * wG, nDim * (0.95f + nightFactor * 0.35f) * wB);
-        mix3(skyMid, target.sky_mid, nDim * wR, nDim * wG, nDim * (0.95f + nightFactor * 0.25f) * wB);
+        mix3(skyTop, target.sky_top, nDim * wR, nDim * wG, nDim * (0.95f + nightF * 0.42f) * wB);
+        mix3(skyMid, target.sky_mid, nDim * wR, nDim * wG, nDim * (0.95f + nightF * 0.30f) * wB);
         mix3(skyHor, target.sky_hor, nDim * wR, nDim * wG, nDim * wB);
-        float sunDim = 1.0f - nightFactor * 0.78f;
+        float sunDim = 1.0f - nightF * 0.84f;
         mix3(sunCol, target.sun_col, sunDim * wR, sunDim * wG, sunDim * wB);
-        mix3(ambSky, target.amb_sky, 1.0f - nightFactor * 0.48f, 1.0f - nightFactor * 0.45f, 1.0f - nightFactor * 0.22f);
+        mix3(ambSky, target.amb_sky, 1.0f - nightF * 0.56f, 1.0f - nightF * 0.52f, 1.0f - nightF * 0.26f);
         fogMul += (target.fog_mul - fogMul) * t;
     }
 };
@@ -205,12 +238,23 @@ struct SurvivalState {
     float injury = 0.0f;
     float hunger = 0.0f;
     float cold = 0.0f;
+    float poison = 0.0f;
+    float heat = 0.0f;
     float weight = 0.0f;
     float extraStamina = 0.0f;
+    float poisonCooldown = 0.0f;
 
-    // 3-slot PEAK hotbar (items 1..3)
+    // 3-slot PEAK hotbar (items 1..3) + Slot 4 Backpack (4 stow slots!)
     ItemId slots[3] = {ItemId::None, ItemId::None, ItemId::None};
-    int activeSlot = 0;
+    ItemId backpack[4] = {ItemId::None, ItemId::None, ItemId::None, ItemId::None};
+    bool hasBackpack = true;
+    int activeSlot = 0; // 0..2 = hand slots
+
+    // Dynamic 3D world entities spawned during climb
+    std::vector<DroppedItem> droppedItems;
+    std::vector<DeployedRope> ropes;
+    std::vector<PlacedPiton> pitons;
+    std::vector<ActiveFlare> flares;
 
     // Run progression & interactable state
     int currentAscent = 0;
@@ -221,12 +265,13 @@ struct SurvivalState {
     int luggageOpened = 0;
     int campfiresLit = 0;
 
-    // Checkpoint, pass-out, piton, lantern, & victory state
+    // Checkpoint, pass-out, piton, lantern, rope, & victory state
     bool hasCheckpoint = false;
     m3d::Vec3 checkpointPos{0.0f, 0.0f, 0.0f};
     float pitonRestTimer = 0.0f;
     float energyBoostTimer = 0.0f;
     bool lanternOn = false;
+    bool onRope = false;
     float passOutTimer = 0.0f;
     bool summitReached = false;
     bool flareFired = false;
@@ -234,6 +279,8 @@ struct SurvivalState {
     // Proximity prompts & toast banners
     int nearLuggageIdx = -1;
     int nearCampfireIdx = -1;
+    int nearDroppedIdx = -1;
+    int nearPitonIdx = -1;
     bool nearSummit = false;
     std::string toastText;
     float toastTimer = 0.0f;
@@ -245,12 +292,20 @@ struct SurvivalState {
     SkyPalette sky{};
 
     void resetForRun(int ascent, const m3d::Vec3& spawnPos) {
-        injury = hunger = cold = weight = 0.0f;
+        injury = hunger = cold = poison = heat = weight = 0.0f;
         extraStamina = 0.0f;
+        poisonCooldown = 0.0f;
         slots[0] = (ascent < 4) ? ItemId::Flare : ItemId::None; // Ascent 4+: no starting flare!
         slots[1] = ItemId::TrailMix;
-        slots[2] = ItemId::None;
+        slots[2] = ItemId::RopeSpool;
+        for (int i = 0; i < 4; ++i) backpack[i] = ItemId::None;
+        backpack[0] = ItemId::Bandage;
+        hasBackpack = true;
         activeSlot = 0;
+        droppedItems.clear();
+        ropes.clear();
+        pitons.clear();
+        flares.clear();
         currentAscent = ascent;
         currentBiome = 0;
         runElapsedSec = 0.0f;
@@ -263,11 +318,14 @@ struct SurvivalState {
         pitonRestTimer = 0.0f;
         energyBoostTimer = 0.0f;
         lanternOn = false;
+        onRope = false;
         passOutTimer = 0.0f;
         summitReached = false;
         flareFired = false;
         nearLuggageIdx = -1;
         nearCampfireIdx = -1;
+        nearDroppedIdx = -1;
+        nearPitonIdx = -1;
         nearSummit = false;
         toastText.clear();
         toastTimer = 0.0f;
@@ -284,6 +342,12 @@ struct SurvivalState {
         toastTimer = dur;
     }
 
+    int backpackCount() const {
+        int c = 0;
+        for (int i = 0; i < 4; ++i) if (backpack[i] != ItemId::None) c++;
+        return c;
+    }
+
     void recomputeWeight() {
         int units = 0;
         int mod = ascentWeightMod(currentAscent);
@@ -292,15 +356,23 @@ struct SurvivalState {
                 units += std::max(1, getItemDef(slots[i]).weightUnits + mod);
             }
         }
-        weight = std::clamp(units * 0.025f, 0.0f, 0.45f);
+        if (hasBackpack) {
+            // Backpack items add slightly reduced weight per slot just like PEAK's pack
+            for (int i = 0; i < 4; ++i) {
+                if (backpack[i] != ItemId::None) {
+                    units += std::max(1, getItemDef(backpack[i]).weightUnits + mod);
+                }
+            }
+        }
+        weight = std::clamp(units * 0.020f, 0.0f, 0.48f);
     }
 
     float totalHardAfflictions() const {
-        return injury + hunger + cold;
+        return injury + hunger + cold + poison + heat;
     }
 
     float maxStamina() const {
-        return std::clamp(1.0f - (injury + hunger + cold + weight), 0.0f, 1.0f);
+        return std::clamp(1.0f - (injury + hunger + cold + poison + heat + weight), 0.0f, 1.0f);
     }
 
     // Drain stamina, consuming golden extraStamina first (exact PEAK mechanic)
@@ -338,15 +410,34 @@ struct SurvivalState {
                 return true;
             }
         }
+        if (hasBackpack) {
+            for (int i = 0; i < 4; ++i) {
+                if (backpack[i] == ItemId::None) {
+                    backpack[i] = item;
+                    recomputeWeight();
+                    return true;
+                }
+            }
+        }
         return false;
     }
 
-    ItemId dropActiveItem() {
+    // Swap active hotbar slot with backpack slot idx (0..3)
+    bool swapWithBackpack(int bpIdx) {
+        if (!hasBackpack || bpIdx < 0 || bpIdx >= 4) return false;
+        if (slots[activeSlot] == ItemId::Lantern) lanternOn = false;
+        std::swap(slots[activeSlot], backpack[bpIdx]);
+        recomputeWeight();
+        return true;
+    }
+
+    ItemId dropActiveItem(const m3d::Vec3& dropPos) {
         ItemId dropped = slots[activeSlot];
         if (dropped != ItemId::None) {
             slots[activeSlot] = ItemId::None;
             if (dropped == ItemId::Lantern) lanternOn = false;
             recomputeWeight();
+            droppedItems.push_back({dropPos, dropped, static_cast<float>(droppedItems.size()) * 1.3f});
             showToast(std::string("DROPPED ") + getItemDef(dropped).name, 1.8f);
         }
         return dropped;
@@ -357,20 +448,23 @@ struct SurvivalState {
         h *= 0x7feb352du;
         h ^= (h >> 15);
         if (kind == 3) { // Medical luggage
-            return (h % 3 == 0) ? ItemId::FirstAidKit : ItemId::Bandage;
+            static constexpr ItemId kMed[] = {ItemId::Bandage, ItemId::FirstAidKit, ItemId::Antidote, ItemId::CureAll};
+            return kMed[h % 4];
         }
-        if (kind == 2) { // Rare / Explorer luggage
+        if (kind == 2) { // Rare / Explorer / Ancient luggage
             static constexpr ItemId kRare[] = {
-                ItemId::FirstAidKit, ItemId::EnergyDrink, ItemId::Piton, ItemId::Lantern, ItemId::Flare
+                ItemId::CureAll, ItemId::FirstAidKit, ItemId::EnergyDrink,
+                ItemId::SportsDrink, ItemId::RopeSpool, ItemId::Piton, ItemId::Lantern, ItemId::Flare
             };
-            return kRare[h % 5];
+            return kRare[h % 8];
         }
         static constexpr ItemId kStd[] = {
             ItemId::TrailMix, ItemId::GranolaBar, ItemId::Marshmallow,
             ItemId::Coconut, ItemId::AppleBerry, ItemId::Bandage,
-            ItemId::EnergyDrink, ItemId::Piton, ItemId::Lantern
+            ItemId::EnergyDrink, ItemId::SportsDrink, ItemId::Antidote,
+            ItemId::Piton, ItemId::RopeSpool, ItemId::Lantern
         };
-        return kStd[h % 9];
+        return kStd[h % 12];
     }
 
     enum class UseResult {
@@ -379,19 +473,22 @@ struct SurvivalState {
         DrankEnergy,
         HealedInjury,
         PlacedPiton,
+        DeployedRope,
         ToggledLantern,
         FiredFlare,
         SummitFlareWin,
     };
 
-    UseResult useActiveItem(bool isClimbing, float& baseStamina) {
+    UseResult useActiveItem(bool isClimbing, const m3d::Vec3& playerPos,
+                            const m3d::Vec3& forwardDir, const m3d::Vec3& climbNormal,
+                            float& baseStamina) {
         ItemId id = slots[activeSlot];
         if (id == ItemId::None) return UseResult::None;
         const auto& def = getItemDef(id);
 
         if (id == ItemId::Lantern) {
             lanternOn = !lanternOn;
-            showToast(lanternOn ? "LANTERN LIT (WARMTH)" : "LANTERN OFF", 1.8f);
+            showToast(lanternOn ? "LANTERN LIT (WARMTH + LIGHT)" : "LANTERN OFF", 1.8f);
             return UseResult::ToggledLantern;
         }
         if (id == ItemId::Piton) {
@@ -403,14 +500,24 @@ struct SurvivalState {
             recomputeWeight();
             pitonRestTimer = 5.0f;
             baseStamina = maxStamina();
+            pitons.push_back({{playerPos.x, playerPos.y + 1.15f, playerPos.z}, climbNormal});
             showToast("PITON ANCHORED! RESTING...", 2.5f);
             return UseResult::PlacedPiton;
+        }
+        if (id == ItemId::RopeSpool) {
+            slots[activeSlot] = ItemId::None;
+            recomputeWeight();
+            m3d::Vec3 anchor = {playerPos.x + forwardDir.x * 1.1f, playerPos.y + 1.0f, playerPos.z + forwardDir.z * 1.1f};
+            ropes.push_back({anchor, 18.0f});
+            showToast("ROPE DEPLOYED! (18m CLIMBABLE LINE)", 2.5f);
+            return UseResult::DeployedRope;
         }
         if (id == ItemId::Flare) {
             slots[activeSlot] = ItemId::None;
             recomputeWeight();
             flareFired = true;
             cold = std::max(0.0f, cold - def.coldHeal);
+            flares.push_back({{playerPos.x + forwardDir.x * 1.4f, playerPos.y + 0.35f, playerPos.z + forwardDir.z * 1.4f}, 45.0f});
             if (nearSummit) {
                 summitReached = true;
                 showToast("RESCUE FLARE IGNITED - PEAK CONQUERED!", 4.0f);
@@ -423,41 +530,116 @@ struct SurvivalState {
         // Standard food / drink / medical consumable
         hunger = std::max(0.0f, hunger - def.hungerHeal);
         injury = std::max(0.0f, injury - def.injuryHeal);
-        cold = std::max(0.0f, cold - def.coldHeal);
+        cold   = std::max(0.0f, cold   - def.coldHeal);
+        poison = std::max(0.0f, poison - def.poisonHeal);
+        heat   = std::max(0.0f, heat   - def.heatHeal);
         extraStamina = std::clamp(extraStamina + def.extraStamGain, 0.0f, 1.0f);
-        if (id == ItemId::EnergyDrink) energyBoostTimer = 12.0f;
+        if (id == ItemId::EnergyDrink || id == ItemId::SportsDrink) energyBoostTimer = 12.0f;
 
         slots[activeSlot] = ItemId::None;
         recomputeWeight();
         baseStamina = std::min(maxStamina(), baseStamina + 0.15f);
 
-        if (def.injuryHeal > 0.0f) {
-            showToast(std::string("USED ") + def.name + " (-INJURY)", 2.0f);
+        if (def.injuryHeal > 0.0f || def.poisonHeal > 0.0f) {
+            showToast(std::string("USED ") + def.name, 2.0f);
             return UseResult::HealedInjury;
         }
-        if (id == ItemId::EnergyDrink) {
-            showToast("ENERGY DRINK! +EXTRA STAMINA", 2.2f);
+        if (id == ItemId::EnergyDrink || id == ItemId::SportsDrink) {
+            showToast(std::string(def.name) + "! +EXTRA STAMINA", 2.2f);
             return UseResult::DrankEnergy;
         }
         showToast(std::string("ATE ") + def.name, 2.0f);
         return UseResult::AteFood;
     }
 
-    // Per-frame tick in Level_0: hunger, biome cold, day/night sky, campfire warmth, proximity checks
-    // Returns true if a new biome was entered (caller can switch music/ambience)
+    // Check if player is right beside a deployed climbable rope
+    bool isNearRope(const m3d::Vec3& playerPos) const {
+        for (const auto& r : ropes) {
+            float dx = playerPos.x - r.topPos.x;
+            float dz = playerPos.z - r.topPos.z;
+            if (dx * dx + dz * dz < 1.65f * 1.65f &&
+                playerPos.y <= r.topPos.y + 0.8f &&
+                playerPos.y >= r.topPos.y - r.length - 1.2f) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Compute the strongest nearby dynamic 3D point light (Camp Lantern / Active Flare / Lit Campfire)
+    void computePointLight(const m3d::Vec3& playerPos, const WorldData& world, float t,
+                           float outPosRad[4], float outColNight[4]) const {
+        outPosRad[0] = outPosRad[1] = outPosRad[2] = 0.0f;
+        outPosRad[3] = 0.0f;
+        outColNight[0] = outColNight[1] = outColNight[2] = 0.0f;
+        outColNight[3] = sky.nightFactor;
+
+        float flicker = 0.90f + 0.10f * std::sin(t * 13.7f) * std::cos(t * 7.3f);
+
+        // 1. Held lit Camp Lantern (warm amber glow right around the player!)
+        if (lanternOn) {
+            outPosRad[0] = playerPos.x; outPosRad[1] = playerPos.y + 1.35f; outPosRad[2] = playerPos.z;
+            outPosRad[3] = 22.0f;
+            outColNight[0] = 2.6f * flicker; outColNight[1] = 1.65f * flicker; outColNight[2] = 0.72f * flicker;
+            return;
+        }
+
+        // 2. Nearest active Signal Flare (vivid crimson beacon light!)
+        float bestD2 = 36.0f * 36.0f;
+        int bestFlare = -1;
+        for (size_t i = 0; i < flares.size(); ++i) {
+            m3d::Vec3 d = flares[i].pos - playerPos;
+            float d2 = m3d::dot(d, d);
+            if (d2 < bestD2) { bestD2 = d2; bestFlare = static_cast<int>(i); }
+        }
+        if (bestFlare >= 0) {
+            const auto& fl = flares[bestFlare];
+            float f2 = 0.85f + 0.15f * std::sin(t * 21.0f);
+            outPosRad[0] = fl.pos.x; outPosRad[1] = fl.pos.y + 0.6f; outPosRad[2] = fl.pos.z;
+            outPosRad[3] = 28.0f;
+            outColNight[0] = 3.4f * f2; outColNight[1] = 0.45f * f2; outColNight[2] = 0.30f * f2;
+            return;
+        }
+
+        // 3. Nearest lit Campfire (warm roaring orange firelight!)
+        bestD2 = 42.0f * 42.0f;
+        int bestCf = -1;
+        for (size_t i = 0; i < world.campfires.size(); ++i) {
+            if (!world.campfires[i].lit) continue;
+            m3d::Vec3 d = world.campfires[i].pos - playerPos;
+            float d2 = m3d::dot(d, d);
+            if (d2 < bestD2) { bestD2 = d2; bestCf = static_cast<int>(i); }
+        }
+        if (bestCf >= 0) {
+            const auto& cf = world.campfires[bestCf];
+            outPosRad[0] = cf.pos.x; outPosRad[1] = cf.pos.y + 1.4f; outPosRad[2] = cf.pos.z;
+            outPosRad[3] = 32.0f;
+            outColNight[0] = 3.2f * flicker; outColNight[1] = 1.45f * flicker; outColNight[2] = 0.42f * flicker;
+        }
+    }
+
+    // Per-frame tick in Level_0: hunger, cold, heat, poison decay, day/night sky, proximity checks
     bool update(float dt, const m3d::Vec3& playerPos, WorldData& world, float& baseStamina, bool& passedOutNow) {
         passedOutNow = false;
         if (toastTimer > 0.0f) toastTimer = std::max(0.0f, toastTimer - dt);
         if (biomeBannerTimer > 0.0f) biomeBannerTimer = std::max(0.0f, biomeBannerTimer - dt);
         if (hurtFlashTimer > 0.0f) hurtFlashTimer = std::max(0.0f, hurtFlashTimer - dt);
         if (energyBoostTimer > 0.0f) energyBoostTimer = std::max(0.0f, energyBoostTimer - dt);
+        if (poisonCooldown > 0.0f) poisonCooldown = std::max(0.0f, poisonCooldown - dt);
+        else if (poison > 0.0f) poison = std::max(0.0f, poison - 0.012f * dt);
+
         if (pitonRestTimer > 0.0f) {
             pitonRestTimer = std::max(0.0f, pitonRestTimer - dt);
             baseStamina = std::min(maxStamina(), baseStamina + 0.45f * dt);
         }
 
-        if (summitReached) return false;
+        // Update burning flares
+        for (size_t i = flares.size(); i > 0; --i) {
+            flares[i - 1].timeLeft -= dt;
+            if (flares[i - 1].timeLeft <= 0.0f) flares.erase(flares.begin() + (i - 1));
+        }
 
+        if (summitReached) return false;
         if (passOutTimer > 0.0f) {
             passOutTimer = std::max(0.0f, passOutTimer - dt);
             return false;
@@ -484,10 +666,11 @@ struct SurvivalState {
         }
 
         float coldDelta = 0.0f;
+        float heatDelta = -0.025f;
         if (currentBiome >= 0 && currentBiome < static_cast<int>(world.biomes.size())) {
             const auto& b = world.biomes[currentBiome];
             coldDelta += b.cold_rate;
-            // Warm sunset/sunrise tint + night darkening
+            if (currentBiome == 3) heatDelta = 0.0022f; // Caldera volcanic ambient heat!
             float sunset = std::max(
                 1.0f - std::min(1.0f, std::fabs(timeOfDay - 18.5f) / 2.2f),
                 1.0f - std::min(1.0f, std::fabs(timeOfDay - 6.2f) / 2.0f));
@@ -500,7 +683,7 @@ struct SurvivalState {
         if (isNight && ascentNightCold(currentAscent)) coldDelta += 0.002f;
         if (lanternOn) coldDelta -= 0.015f;
 
-        // Proximity checks: Luggage, Campfires, Summit Peak
+        // Proximity checks: Luggage, Campfires, Dropped Items, Placed Pitons, Ropes, Summit
         nearLuggageIdx = -1;
         float bestLugD2 = 3.4f * 3.4f;
         for (size_t i = 0; i < world.luggage.size(); ++i) {
@@ -519,31 +702,39 @@ struct SurvivalState {
             if (d2 < bestCfD2) { bestCfD2 = d2; nearCampfireIdx = static_cast<int>(i); }
             if (world.campfires[i].lit && d2 < 10.0f * 10.0f) warmedByFire = true;
         }
-        if (warmedByFire) {
-            coldDelta -= 0.06f;
+        if (warmedByFire) coldDelta -= 0.06f;
+
+        nearDroppedIdx = -1;
+        float bestDropD2 = 2.8f * 2.8f;
+        for (size_t i = 0; i < droppedItems.size(); ++i) {
+            m3d::Vec3 d = droppedItems[i].pos - playerPos;
+            float d2 = m3d::dot(d, d);
+            if (d2 < bestDropD2) { bestDropD2 = d2; nearDroppedIdx = static_cast<int>(i); }
         }
 
-        if (coldDelta >= 0.0f) cold = std::clamp(cold + coldDelta * dt, 0.0f, 1.0f);
-        else cold = std::max(0.0f, cold + coldDelta * dt);
+        nearPitonIdx = -1;
+        for (size_t i = 0; i < pitons.size(); ++i) {
+            m3d::Vec3 d = pitons[i].pos - m3d::Vec3{playerPos.x, playerPos.y + 1.1f, playerPos.z};
+            if (m3d::dot(d, d) < 2.0f * 2.0f) { nearPitonIdx = static_cast<int>(i); break; }
+        }
 
-        // Summit Peak proximity check
+        onRope = isNearRope(playerPos);
+
+        cold = std::clamp(cold + coldDelta * dt, 0.0f, 1.0f);
+        heat = std::clamp(heat + heatDelta * dt, 0.0f, 1.0f);
+
         m3d::Vec3 toPeak = world.peakPos - playerPos;
         float peakDist2 = m3d::dot(toPeak, toPeak);
         nearSummit = (peakDist2 < 45.0f * 45.0f) || (playerPos.y >= world.peakPos.y - 8.0f && peakDist2 < 120.0f * 120.0f);
-        if (peakDist2 < 16.0f * 16.0f) {
-            summitReached = true;
-        }
+        if (peakDist2 < 16.0f * 16.0f) summitReached = true;
 
-        // Cap base stamina to remaining un-afflicted bar
         baseStamina = std::min(baseStamina, maxStamina());
 
-        // Pass-out trigger when hard afflictions fill 100% of the bar
         if (totalHardAfflictions() >= 0.995f) {
             passOutTimer = 2.6f;
             passedOutNow = true;
             showToast("PASSED OUT! RESPAWNING AT CAMPFIRE...", 2.6f);
         }
-
         return biomeChanged;
     }
 
@@ -551,6 +742,8 @@ struct SurvivalState {
         injury = std::min(injury, 0.15f);
         hunger *= 0.5f;
         cold = 0.0f;
+        poison = 0.0f;
+        heat = 0.0f;
         baseStamina = maxStamina();
         extraStamina = 0.15f;
     }

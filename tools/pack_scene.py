@@ -22,8 +22,9 @@ from PIL import Image
 import UnityPy
 from UnityPy.enums import TextureFormat
 from UnityPy.export.MeshExporter import MeshHandler
+from peak_paths import find_peak_data
 
-PEAK_DATA = Path("/mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data")
+PEAK_DATA = find_peak_data()
 BUNDLE_0_31 = PEAK_DATA / "StreamingAssets/maps/levels0-31.assetbundle"
 
 HEADER_FMT = "<4s15I9f3I"  # 112 bytes

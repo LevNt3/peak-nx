@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Any
 
 import UnityPy
+from peak_paths import find_peak_data
 
-PEAK_DATA = Path("/mnt/sda1/SteamLibrary/steamapps/common/PEAK/PEAK_Data")
+PEAK_DATA = find_peak_data()
 
 SAMPLE_RATE = 24000
 HEADER_FMT = "<4s7I"   # 32 bytes

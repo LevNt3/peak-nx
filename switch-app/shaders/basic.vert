@@ -17,6 +17,8 @@ layout (std140, binding = 0) uniform FrameUBO {
     vec4 uSkyHor;   // rgb = sRGB horizon sky, w = unused
     vec4 uSunCol;   // rgb = linear sun color, w = unused
     vec4 uAmbSky;   // rgb = linear sky ambient, w = unused
+    vec4 uPointPos; // xyz = dynamic point light world pos, w = radius (0 = off)
+    vec4 uPointCol; // rgb = linear point light color, w = nightFactor (0..1)
 };
 
 layout (std140, binding = 1) uniform DrawUBO {

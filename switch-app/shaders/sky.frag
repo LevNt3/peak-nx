@@ -15,6 +15,8 @@ layout (std140, binding = 0) uniform FrameUBO {
     vec4 uSkyHor;   // rgb = sRGB horizon sky, w = unused
     vec4 uSunCol;   // rgb = linear sun color, w = unused
     vec4 uAmbSky;   // rgb = linear sky ambient, w = unused
+    vec4 uPointPos; // xyz = dynamic point light world pos, w = radius
+    vec4 uPointCol; // rgb = linear point light color, w = nightFactor (0..1)
 };
 
 layout (location = 0) out vec4 outColor;
@@ -85,6 +87,18 @@ void main()
     sky += sunTint * (pow(sunDot, 7.0) * 0.24 + pow(sunDot, 64.0) * 0.40);
     float disc = smoothstep(0.9986, 0.9994, sunDot);
     sky = mix(sky, sunTint * 1.85, disc);
+
+    // Twinkling night starfield when nightFactor > 0.25
+    float nightF = clamp(uPointCol.w, 0.0, 1.0);
+    if (nightF > 0.20 && dir.y > 0.04) {
+        vec2 starGrid = floor(dir.xz / (dir.y + 0.18) * 95.0);
+        float sh = hash21(starGrid);
+        if (sh > 0.991) {
+            float twinkle = 0.65 + 0.35 * sin(t * 2.6 + sh * 400.0);
+            float starFade = smoothstep(0.20, 0.75, nightF) * smoothstep(0.04, 0.25, dir.y);
+            sky += vec3(0.95, 0.96, 1.0) * (twinkle * starFade * 1.45);
+        }
+    }
 
     // Horizon mist band so distant terrain fog blends 100% invisibly into the sky
     float horFade = smoothstep(0.16, -0.02, dir.y);

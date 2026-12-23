@@ -22,6 +22,8 @@
 #include "collision.h"
 #include "audio.h"
 #include "gameplay.h"
+#include "spatial_grid.h"
+#include "world_fx.h"
 
 namespace {
 
@@ -67,6 +69,8 @@ struct alignas(16) FrameUBO {
     float skyHor[4];   // rgb = sRGB horizon sky
     float sunCol[4];   // rgb = linear sun color
     float ambSky[4];   // rgb = linear sky ambient
+    float pointPos[4]; // xyz = dynamic point light world pos, w = radius
+    float pointCol[4]; // rgb = linear point light color, w = nightFactor
 };
 static_assert(sizeof(FrameUBO) <= 2 * DK_UNIFORM_BUF_ALIGNMENT);
 
@@ -95,6 +99,7 @@ enum class Overlay {
     BoardingPass,
     Pause,
     SummitVictory,
+    Backpack,
 };
 
 enum class SceneKind {
@@ -158,6 +163,7 @@ struct SceneData {
     std::vector<DkResHandle> texHandles;
 
     col::SceneCollider collider;
+    render::RenderSpatialGrid renderGrid;
 
     uint64_t gpuBytes = 0;
     uint32_t uploadedTexCount = 0;
@@ -177,6 +183,8 @@ struct PlayerState {
     float outOfStamTimer = 0.0f;
     float sinceClimbJump = 1.0f;
     float sinceGrounded = 0.0f;
+    float walkBobPhase = 0.0f;
+    bool crouching = false;
     bool nearKiosk = false;
     int currentAscent = 0;
 };
@@ -243,6 +251,9 @@ struct App {
     audio::AudioEngine audio;
     game::WorldData world;
     game::SurvivalState survival;
+    fx::WorldFxMeshes worldFx;
+    std::string playerName = "SWITCH SCOUT";
+    int backpackCursor = 0;
     bool pretitleSfxPlayed = false;
     bool noStaminaPlayed = false;
     bool wasGrounded = true;
@@ -803,6 +814,7 @@ bool loadPkscScene(App& app, const char* path, const char* label, SceneKind kind
             static_cast<const uint32_t*>(dkMemBlockGetCpuAddr(app.scene.idxMem)),
             &app.scene.meshes, &app.scene.mats, &app.scene.instances);
     }
+    app.scene.renderGrid.build(app.scene.instances);
 
     setupPlayerForScene(app, kind);
     logSnapshot(app, "LOAD");
@@ -987,12 +999,14 @@ bool initGraphics(App& app) {
     if (!app.uboMem) return false;
 
     if (!initDescriptorsAndBaseTextures(app)) return false;
+    app.worldFx.init(app.device);
     writeLogLine("[BOOT] initGraphics complete");
     return true;
 }
 
 void shutdownGraphics(App& app) {
     if (app.queue) dkQueueWaitIdle(app.queue);
+    app.worldFx.shutdown();
     destroyScene(app);
     if (app.uiSpritesMem) dkMemBlockDestroy(app.uiSpritesMem);
     if (app.sdfFontMem) dkMemBlockDestroy(app.sdfFontMem);
@@ -1106,21 +1120,27 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
             return;
         }
 
-        // Hotbar cycling (D-Pad Left/Right), Use (Y), Drop (X)
+        // Hotbar cycling (D-Pad Left/Right), Backpack (D-Pad Down), Use (Y), Drop (X)
         if (kDown & HidNpadButton_Left) {
             app.survival.activeSlot = (app.survival.activeSlot + 2) % 3;
             app.audio.playSfx(audio::kSfxItemEquip, 0.65f, 0.95f);
         } else if (kDown & HidNpadButton_Right) {
             app.survival.activeSlot = (app.survival.activeSlot + 1) % 3;
             app.audio.playSfx(audio::kSfxItemEquip, 0.65f, 1.05f);
+        } else if ((kDown & HidNpadButton_Down) && app.survival.hasBackpack) {
+            app.backpackCursor = 0;
+            app.overlay = Overlay::Backpack;
+            app.audio.playSfx(audio::kSfxLuggageOpen, 0.60f, 1.15f);
+            return;
         }
         if (kDown & HidNpadButton_X) {
-            if (app.survival.dropActiveItem() != game::ItemId::None) {
+            m3d::Vec3 dropPos = {p.feetPos.x + flatForward.x * 1.1f, p.feetPos.y + 0.30f, p.feetPos.z + flatForward.z * 1.1f};
+            if (app.survival.dropActiveItem(dropPos) != game::ItemId::None) {
                 app.audio.playSfx(audio::kSfxUiHover, 0.7f, 0.85f);
             }
         }
         if (kDown & HidNpadButton_Y) {
-            auto ur = app.survival.useActiveItem(p.climbing, p.stamina);
+            auto ur = app.survival.useActiveItem(p.climbing, p.feetPos, flatForward, p.climbNormal, p.stamina);
             switch (ur) {
                 case game::SurvivalState::UseResult::AteFood:
                     app.audio.playSfx(audio::kSfxEat, 0.85f);
@@ -1134,6 +1154,9 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
                     break;
                 case game::SurvivalState::UseResult::PlacedPiton:
                     app.audio.playSfx(audio::kSfxPiton, 0.90f);
+                    break;
+                case game::SurvivalState::UseResult::DeployedRope:
+                    app.audio.playSfx(audio::kSfxClimbGrab, 0.90f, 0.90f);
                     break;
                 case game::SurvivalState::UseResult::ToggledLantern:
                     app.audio.playSfx(audio::kSfxUiClick, 0.75f);
@@ -1154,9 +1177,21 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
             }
         }
 
-        // Context interact [A]: Campfire / Luggage / Summit
+        // Context interact [A]: Dropped Item / Campfire / Luggage / Placed Piton / Summit
         if (kDown & HidNpadButton_A) {
-            if (app.survival.nearCampfireIdx >= 0) {
+            if (app.survival.nearDroppedIdx >= 0 && static_cast<size_t>(app.survival.nearDroppedIdx) < app.survival.droppedItems.size()) {
+                game::ItemId item = app.survival.droppedItems[app.survival.nearDroppedIdx].id;
+                if (app.survival.addItem(item)) {
+                    app.survival.droppedItems.erase(app.survival.droppedItems.begin() + app.survival.nearDroppedIdx);
+                    app.survival.nearDroppedIdx = -1;
+                    app.survival.showToast(std::string("PICKED UP ") + game::getItemDef(item).name, 1.8f);
+                    app.audio.playSfx(audio::kSfxItemEquip, 0.85f);
+                } else {
+                    app.survival.showToast("PACK FULL! PRESS [X] TO DROP", 2.0f);
+                    app.audio.playSfx(audio::kSfxUiHover, 0.7f, 0.75f);
+                }
+                return;
+            } else if (app.survival.nearCampfireIdx >= 0) {
                 auto& cf = app.world.campfires[app.survival.nearCampfireIdx];
                 if (!cf.lit) {
                     cf.lit = true;
@@ -1187,9 +1222,15 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
                     app.survival.showToast(std::string("FOUND ") + game::getItemDef(loot).name + "!", 2.4f);
                     app.audio.playSfx(audio::kSfxLuggageOpen, 0.90f);
                 } else {
-                    app.survival.showToast("INVENTORY FULL! PRESS [X] TO DROP AN ITEM", 2.2f);
+                    app.survival.showToast("PACK FULL! PRESS [D-PAD DOWN] OR [X]", 2.2f);
                     app.audio.playSfx(audio::kSfxUiHover, 0.8f, 0.75f);
                 }
+                return;
+            } else if (app.survival.nearPitonIdx >= 0 && p.climbing) {
+                app.survival.pitonRestTimer = 4.0f;
+                p.stamina = app.survival.maxStamina();
+                app.survival.showToast("RESTING ON PITON...", 2.0f);
+                app.audio.playSfx(audio::kSfxPiton, 0.75f);
                 return;
             } else if (app.survival.nearSummit) {
                 app.survival.summitReached = true;
@@ -1217,7 +1258,8 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
     constexpr float kHeight = 1.75f;
     const bool climbHeld = (kHeld & (HidNpadButton_ZR | HidNpadButton_R)) != 0;
     const bool sprintHeld = (kHeld & (HidNpadButton_L | HidNpadButton_StickL)) != 0;
-    const bool hasInteract = p.nearKiosk || (isLevel0 && (app.survival.nearCampfireIdx >= 0 || app.survival.nearLuggageIdx >= 0 || app.survival.nearSummit));
+    p.crouching = (!p.climbing && (kHeld & HidNpadButton_ZL) != 0);
+    const bool hasInteract = p.nearKiosk || (isLevel0 && (app.survival.nearDroppedIdx >= 0 || app.survival.nearCampfireIdx >= 0 || app.survival.nearLuggageIdx >= 0 || app.survival.nearSummit));
     const bool jumpPressed = (kDown & HidNpadButton_B) || (!hasInteract && (kDown & HidNpadButton_A));
     const float maxStam = isLevel0 ? app.survival.maxStamina() : 1.0f;
     const float speedBoost = (isLevel0 && app.survival.energyBoostTimer > 0.0f) ? 1.28f : 1.0f;
@@ -1226,48 +1268,65 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
     if (!p.climbing && (p.stamina + (isLevel0 ? app.survival.extraStamina : 0.0f)) > 0.04f) {
         bool wantClimb = climbHeld || (app.settings.jumpToClimb && jumpPressed && !p.grounded && p.sinceGrounded > 0.1f);
         if (wantClimb) {
-            m3d::Vec3 chest = {p.feetPos.x, p.feetPos.y + 1.1f, p.feetPos.z};
-            auto hit = app.scene.collider.raycast(chest, flatForward, 1.55f);
-            if (!hit.hit) hit = app.scene.collider.raycast(chest, camForward, 1.55f);
-            if (hit.hit && std::fabs(hit.normal.y) < 0.72f) {
+            if (isLevel0 && app.survival.onRope) {
+                // Grabbing a deployed climbable rope works even in mid-air / sheer overhangs!
                 p.climbing = true;
-                p.climbNormal = hit.normal;
+                p.climbNormal = flatForward * -1.0f;
                 p.vel = {0.0f, 0.0f, 0.0f};
                 p.outOfStamTimer = 0.0f;
                 app.noStaminaPlayed = false;
-                app.audio.playSfx(audio::kSfxClimbGrab, 0.75f);
+                app.audio.playSfx(audio::kSfxClimbGrab, 0.80f, 1.1f);
+            } else {
+                m3d::Vec3 chest = {p.feetPos.x, p.feetPos.y + 1.1f, p.feetPos.z};
+                auto hit = app.scene.collider.raycast(chest, flatForward, 1.55f);
+                if (!hit.hit) hit = app.scene.collider.raycast(chest, camForward, 1.55f);
+                if (hit.hit && std::fabs(hit.normal.y) < 0.72f) {
+                    p.climbing = true;
+                    p.climbNormal = hit.normal;
+                    p.vel = {0.0f, 0.0f, 0.0f};
+                    p.outOfStamTimer = 0.0f;
+                    app.noStaminaPlayed = false;
+                    app.audio.playSfx(audio::kSfxClimbGrab, 0.75f);
+                }
             }
         }
     }
 
     if (p.climbing) {
-        m3d::Vec3 chest = {p.feetPos.x, p.feetPos.y + 1.1f, p.feetPos.z};
-        m3d::Vec3 intoWall = p.climbNormal * -1.0f;
-        auto hit = app.scene.collider.raycast(chest, intoWall, 1.4f);
-        if (!hit.hit) {
-            auto ledge = app.scene.collider.raycast({chest.x, chest.y + 0.5f, chest.z}, intoWall, 1.4f);
-            if (!ledge.hit) {
-                p.climbing = false;
-                p.vel = {intoWall.x * 3.5f, 5.5f, intoWall.z * 3.5f};
-                app.audio.playSfx(audio::kSfxJump, 0.65f, 1.1f);
+        const bool climbingRope = (isLevel0 && app.survival.onRope);
+        if (!climbingRope) {
+            m3d::Vec3 chest = {p.feetPos.x, p.feetPos.y + 1.1f, p.feetPos.z};
+            m3d::Vec3 intoWall = p.climbNormal * -1.0f;
+            auto hit = app.scene.collider.raycast(chest, intoWall, 1.4f);
+            if (!hit.hit) {
+                auto ledge = app.scene.collider.raycast({chest.x, chest.y + 0.5f, chest.z}, intoWall, 1.4f);
+                if (!ledge.hit) {
+                    // Smooth ledge mantle vault onto top of cliff
+                    p.climbing = false;
+                    p.vel = {intoWall.x * 4.0f, 6.2f, intoWall.z * 4.0f};
+                    app.audio.playSfx(audio::kSfxJump, 0.65f, 1.15f);
+                }
+            } else {
+                p.climbNormal = hit.normal;
+                m3d::Vec3 desired = hit.point + p.climbNormal * 0.52f;
+                p.feetPos.x += (desired.x - chest.x) * std::min(1.0f, dt * 10.0f);
+                p.feetPos.z += (desired.z - chest.z) * std::min(1.0f, dt * 10.0f);
             }
-        } else {
-            p.climbNormal = hit.normal;
-            m3d::Vec3 desired = hit.point + p.climbNormal * 0.52f;
-            p.feetPos.x += (desired.x - chest.x) * std::min(1.0f, dt * 10.0f);
-            p.feetPos.z += (desired.z - chest.z) * std::min(1.0f, dt * 10.0f);
         }
 
         if (p.climbing) {
             const bool anchored = isLevel0 && app.survival.pitonRestTimer > 0.0f;
             m3d::Vec3 wallRight = m3d::normalize(m3d::cross({0.0f, 1.0f, 0.0f}, p.climbNormal));
-            m3d::Vec3 wallUp = m3d::normalize(m3d::cross(p.climbNormal, wallRight));
+            m3d::Vec3 wallUp = climbingRope ? m3d::Vec3{0.0f, 1.0f, 0.0f} : m3d::normalize(m3d::cross(p.climbNormal, wallRight));
             float inMag = std::min(1.0f, std::sqrt(lx * lx + ly * ly));
             if (!anchored) {
-                p.feetPos = p.feetPos + (wallUp * ly + wallRight * (-lx)) * (3.2f * speedBoost * dt);
+                float climbSpeed = (climbingRope ? 4.4f : 3.2f) * speedBoost;
+                p.feetPos = p.feetPos + (wallUp * ly + wallRight * (-lx)) * (climbSpeed * dt);
+                p.walkBobPhase += inMag * dt * 7.5f;
                 float angleDeg = std::acos(std::clamp(p.climbNormal.y, -1.0f, 1.0f)) * 57.29578f;
                 float angleT = std::clamp((angleDeg - 40.0f) / 20.0f, 0.0f, 1.0f);
                 float drain = std::clamp(0.18f * inMag, 0.022f, 0.18f) * (0.25f + 0.75f * angleT);
+                if (climbingRope) drain *= 0.33f; // Deployed ropes drain 3x less stamina!
                 if (isLevel0) app.survival.consumeStamina(p.stamina, drain * dt);
                 else p.stamina = std::max(0.0f, p.stamina - drain * dt);
             }
@@ -1303,8 +1362,8 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
     } else {
         float inMag = std::min(1.0f, std::sqrt(lx * lx + ly * ly));
         float availStam = p.stamina + (isLevel0 ? app.survival.extraStamina : 0.0f);
-        bool sprinting = sprintHeld && inMag > 0.15f && availStam > 0.02f;
-        float speed = (sprinting ? 9.6f : 6.0f) * speedBoost;
+        bool sprinting = sprintHeld && !p.crouching && inMag > 0.15f && availStam > 0.02f;
+        float speed = (p.crouching ? 3.2f : (sprinting ? 9.6f : 6.0f)) * speedBoost;
         if (sprinting) {
             if (isLevel0) app.survival.consumeStamina(p.stamina, 0.065f * dt);
             else p.stamina = std::max(0.0f, p.stamina - 0.065f * dt);
@@ -1317,9 +1376,12 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
         p.vel.x += (wish.x - p.vel.x) * std::min(1.0f, accel * dt);
         p.vel.z += (wish.z - p.vel.z) * std::min(1.0f, accel * dt);
 
-        if (jumpPressed && p.grounded) {
+        // Coyote-time jump grace (0.14s) for responsive PEAK platforming
+        bool canJump = p.grounded || p.sinceGrounded < 0.14f;
+        if (jumpPressed && canJump && p.vel.y <= 1.0f) {
             p.vel.y = 8.4f;
             p.grounded = false;
+            p.sinceGrounded = 0.2f;
             app.audio.playSfx(audio::kSfxJump, 0.72f);
             if (sprinting) {
                 if (isLevel0) app.survival.consumeStamina(p.stamina, 0.05f);
@@ -1330,9 +1392,10 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
         p.vel.y = std::max(-26.0f, p.vel.y - 22.0f * dt);
         p.feetPos = p.feetPos + p.vel * dt;
 
-        // Grounded footstep rhythm SFX
+        // Grounded footstep rhythm SFX + smooth view bob
         if (p.grounded && inMag > 0.2f) {
             float horizSpeed = std::sqrt(p.vel.x * p.vel.x + p.vel.z * p.vel.z);
+            p.walkBobPhase += horizSpeed * dt * 1.45f;
             app.survival.stepAccum += horizSpeed * dt;
             if (app.survival.stepAccum >= 2.35f) {
                 app.survival.stepAccum = 0.0f;
@@ -1409,7 +1472,7 @@ void buildUI(App& app) {
     ui::UiPageRenderState st{};
     st.versionStr = "v3.2.0";
     st.devMsgStr = "PEAK-NX Switch Offline! Walk to the Gate Kiosk in the Airport to board!";
-    st.bpPlayerName = "SWITCH SCOUT";
+    st.bpPlayerName = app.playerName.c_str();
     st.staminaFrac = app.player.stamina;
 
     if (app.state == AppState::Pretitle) {
@@ -1479,16 +1542,21 @@ void buildUI(App& app) {
 
         // Reticle (expands & warms when aiming near an interactable)
         if (app.overlay == Overlay::None) {
-            bool nearAct = app.player.nearKiosk || (isLevel0 && (app.survival.nearLuggageIdx >= 0 || app.survival.nearCampfireIdx >= 0 || app.survival.nearSummit));
+            bool nearAct = app.player.nearKiosk || (isLevel0 && (app.survival.nearDroppedIdx >= 0 || app.survival.nearLuggageIdx >= 0 || app.survival.nearCampfireIdx >= 0 || app.survival.nearSummit));
             float sz = nearAct ? 8.0f : 4.0f;
             u.drawRect(640 - sz * 0.5f, 360 - sz * 0.5f, sz, sz, 1.0f, nearAct ? 0.92f : 1.0f, nearAct ? 0.42f : 1.0f, 0.88f);
         }
 
-        // Context interact prompt (Gate Kiosk / Campfire / Luggage / Summit)
+        // Context interact prompt (Gate Kiosk / Dropped Item / Campfire / Luggage / Piton / Summit)
         if (app.overlay == Overlay::None) {
+            char dynPrompt[80] = {};
             const char* prompt = nullptr;
             if (app.player.nearKiosk) {
                 prompt = "[A] GATE KIOSK - BOARD FLIGHT";
+            } else if (isLevel0 && app.survival.nearDroppedIdx >= 0 && static_cast<size_t>(app.survival.nearDroppedIdx) < app.survival.droppedItems.size()) {
+                std::snprintf(dynPrompt, sizeof(dynPrompt), "[A] PICK UP %s",
+                              game::getItemDef(app.survival.droppedItems[app.survival.nearDroppedIdx].id).name);
+                prompt = dynPrompt;
             } else if (isLevel0 && app.survival.nearCampfireIdx >= 0) {
                 const auto& cf = app.world.campfires[app.survival.nearCampfireIdx];
                 if (!cf.lit) prompt = "[A] LIGHT CAMPFIRE (CHECKPOINT)";
@@ -1496,6 +1564,8 @@ void buildUI(App& app) {
                 else prompt = "[A] WARM UP BY CAMPFIRE";
             } else if (isLevel0 && app.survival.nearLuggageIdx >= 0) {
                 prompt = "[A] OPEN LUGGAGE";
+            } else if (isLevel0 && app.survival.nearPitonIdx >= 0 && app.player.climbing) {
+                prompt = "[A] REST ON PITON";
             } else if (isLevel0 && app.survival.nearSummit) {
                 prompt = "[A] SIGNAL RESCUE - CLAIM PEAK!";
             }
@@ -1569,7 +1639,9 @@ void buildUI(App& app) {
                 curRight = sx;
             };
             drawAffSeg(app.survival.injury, 0.92f, 0.22f, 0.20f, pkui::kTagIconInjury);
+            drawAffSeg(app.survival.poison, 0.64f, 0.28f, 0.92f, pkui::kTagIconPoison);
             drawAffSeg(app.survival.hunger, 0.95f, 0.72f, 0.14f, pkui::kTagIconHunger);
+            drawAffSeg(app.survival.heat,   0.98f, 0.46f, 0.14f, pkui::kTagIconHeat);
             drawAffSeg(app.survival.cold,   0.32f, 0.74f, 0.98f, pkui::kTagIconCold);
             drawAffSeg(app.survival.weight, 0.56f, 0.58f, 0.64f, pkui::kTagIconWeight);
         }
@@ -1579,14 +1651,18 @@ void buildUI(App& app) {
         } else if (isLevel0 && app.survival.pitonRestTimer > 0.0f) {
             u.drawTextSimple(bx, by - 26, 260, 24, 17.0f, 1, "PITON RESTING", 0.98f, 0.92f, 0.55f, 0.98f);
         } else if (app.player.climbing) {
-            u.drawTextSimple(bx, by - 26, 220, 24, 17.0f, 1, (baseStam + (isLevel0 ? app.survival.extraStamina : 0.0f)) <= 0.02f ? "SLIPPING!" : "CLIMBING", 0.95f, 0.92f, 0.75f, 0.95f);
+            const char* ctxt = (isLevel0 && app.survival.onRope) ? "ROPE CLIMB (3x EFFICIENCY)" :
+                ((baseStam + (isLevel0 ? app.survival.extraStamina : 0.0f)) <= 0.02f ? "SLIPPING!" : "CLIMBING");
+            u.drawTextSimple(bx, by - 26, 280, 24, 17.0f, 1, ctxt, 0.95f, 0.92f, 0.75f, 0.95f);
         }
 
-        // ---------- Real PEAK 3-Slot Hotbar (bottom-right, matching real game slots 1, 2, 3!) ----------
-        if (isLevel0 && app.overlay == Overlay::None) {
-            const float slotSz = 62.0f, gap = 10.0f;
-            const float startX = 1280.0f - 44.0f - (3.0f * slotSz + 2.0f * gap);
-            const float slotY = 612.0f;
+        // ---------- Real PEAK 3-Slot Hotbar + Slot 4 Backpack (bottom-right, matching real game HUD!) ----------
+        if (isLevel0 && (app.overlay == Overlay::None || app.overlay == Overlay::Backpack)) {
+            const float slotSz = 60.0f, gap = 10.0f;
+            const float bpGap = 18.0f;
+            const float totalW = 4.0f * slotSz + 2.0f * gap + bpGap;
+            const float startX = 1280.0f - 40.0f - totalW;
+            const float slotY = 614.0f;
             for (int i = 0; i < 3; ++i) {
                 bool sel = (app.survival.activeSlot == i);
                 float sx = startX + i * (slotSz + gap);
@@ -1602,20 +1678,36 @@ void buildUI(App& app) {
                     float tintB = (item == game::ItemId::CookedMarshmallow) ? 0.45f : 1.0f;
                     u.drawIconByTag(def.iconTag, sx + 6, sy + 6, slotSz - 12, slotSz - 12, tintR, tintG, tintB, 1.0f);
                 }
-                // Cream number badge 1 / 2 / 3 below slot
                 float bx2 = sx + slotSz * 0.5f - 10.0f, by2 = slotY + slotSz + 6.0f;
                 drawBlurPanel(app, bx2, by2, 20.0f, 20.0f, 0.94f, 0.92f, 0.84f, sel ? 0.98f : 0.75f);
                 char nb[2] = {static_cast<char>('1' + i), '\0'};
                 u.drawTextSimple(bx2, by2 + 1.0f, 20.0f, 18.0f, 14.0f, 2, nb, 0.24f, 0.20f, 0.16f, 1.0f);
             }
-            game::ItemId curItem = app.survival.slots[app.survival.activeSlot];
-            if (curItem != game::ItemId::None) {
-                const auto& def = game::getItemDef(curItem);
-                char ibuf[80];
-                std::snprintf(ibuf, sizeof(ibuf), "%s  [Y] %s  [X] DROP", def.name, def.useVerb);
-                u.drawTextSimple(startX - 80.0f, slotY - 28.0f, 300.0f, 22.0f, 15.0f, 4, ibuf, 0.96f, 0.95f, 0.86f, 0.95f);
-            } else {
-                u.drawTextSimple(startX - 40.0f, slotY - 26.0f, 260.0f, 20.0f, 14.0f, 4, "[D-PAD] SLOTS", 0.88f, 0.88f, 0.82f, 0.75f);
+            // Slot 4: Backpack (real PEAK Backpack icon + count + [D-PAD DOWN] open)
+            if (app.survival.hasBackpack) {
+                float sx4 = startX + 3.0f * (slotSz + gap) + (bpGap - gap);
+                bool bpOpen = (app.overlay == Overlay::Backpack);
+                drawBlurPanel(app, sx4, slotY, slotSz, slotSz, 0.12f, 0.13f, 0.16f, bpOpen ? 0.74f : 0.40f);
+                u.drawOutlineByTag(pkui::kTagIconOutline, sx4 - 2, slotY - 2, slotSz + 4, slotSz + 4, 4.5f,
+                                   bpOpen ? 1.0f : 0.90f, bpOpen ? 0.94f : 0.90f, bpOpen ? 0.65f : 0.86f, bpOpen ? 1.0f : 0.76f);
+                u.drawIconByTag(pkui::kTagIconBackpack, sx4 + 5, slotY + 5, slotSz - 10, slotSz - 10, 1.0f, 1.0f, 1.0f, 0.96f);
+                char bpCnt[8];
+                std::snprintf(bpCnt, sizeof(bpCnt), "%d/4", app.survival.backpackCount());
+                u.drawTextSimple(sx4, slotY + 2, slotSz - 4, 18, 12.0f, 4, bpCnt, 0.98f, 0.94f, 0.72f, 0.96f);
+                float bx4 = sx4 + slotSz * 0.5f - 10.0f, by4 = slotY + slotSz + 6.0f;
+                drawBlurPanel(app, bx4, by4, 20.0f, 20.0f, 0.94f, 0.92f, 0.84f, bpOpen ? 0.98f : 0.75f);
+                u.drawTextSimple(bx4, by4 + 1.0f, 20.0f, 18.0f, 14.0f, 2, "4", 0.24f, 0.20f, 0.16f, 1.0f);
+            }
+            if (app.overlay == Overlay::None) {
+                game::ItemId curItem = app.survival.slots[app.survival.activeSlot];
+                if (curItem != game::ItemId::None) {
+                    const auto& def = game::getItemDef(curItem);
+                    char ibuf[96];
+                    std::snprintf(ibuf, sizeof(ibuf), "%s  [Y] %s  [X] DROP  [DOWN] PACK", def.name, def.useVerb);
+                    u.drawTextSimple(startX - 110.0f, slotY - 28.0f, totalW + 110.0f, 22.0f, 14.0f, 4, ibuf, 0.96f, 0.95f, 0.86f, 0.95f);
+                } else {
+                    u.drawTextSimple(startX - 40.0f, slotY - 26.0f, totalW + 40.0f, 20.0f, 14.0f, 4, "[L/R] SLOTS   [DOWN] BACKPACK", 0.88f, 0.88f, 0.82f, 0.78f);
+                }
             }
         }
 
@@ -1762,6 +1854,27 @@ void buildUI(App& app) {
         drawBlurPanel(app, 420, 412, 440, 52, 0.19f, 0.29f, 0.96f, 1.0f);
         u.drawTextSimple(420, 418, 440, 40, 24.0f, 2, "[A] RETURN TO AIRPORT", 0.98f, 0.98f, 0.96f, 1.0f);
         u.drawTextSimple(320, 494, 640, 30, 18.0f, 2, "[B] KEEP EXPLORING SUMMIT", 0.36f, 0.28f, 0.24f, 0.90f);
+    } else if (app.overlay == Overlay::Backpack) {
+        u.drawRect(0, 0, 1280, 720, 0.0f, 0.0f, 0.0f, 0.45f);
+        drawBlurPanel(app, 370, 230, 540, 250, 0.16f, 0.14f, 0.13f, 0.94f);
+        u.drawOutlineByTag(pkui::kTagIconOutline, 368, 228, 544, 254, 3.8f, 0.90f, 0.88f, 0.78f, 0.90f);
+        u.drawTextSimple(370, 246, 540, 34, 26.0f, 2, "SCOUT BACKPACK", 0.94f, 0.92f, 0.82f, 1.0f);
+        for (int i = 0; i < 4; ++i) {
+            bool sel = (app.backpackCursor == i);
+            float sx = 428.0f + i * 112.0f;
+            float sy = sel ? 302.0f : 308.0f;
+            drawBlurPanel(app, sx, sy, 88.0f, 88.0f, sel ? 0.78f : 0.26f, sel ? 0.64f : 0.24f, sel ? 0.48f : 0.22f, 0.96f);
+            u.drawOutlineByTag(pkui::kTagIconOutline, sx - 2, sy - 2, 92.0f, 92.0f, 4.2f, 0.98f, 0.95f, 0.82f, sel ? 1.0f : 0.65f);
+            game::ItemId item = app.survival.backpack[i];
+            if (item != game::ItemId::None) {
+                u.drawIconByTag(game::getItemDef(item).iconTag, sx + 10, sy + 10, 68.0f, 68.0f);
+            }
+        }
+        game::ItemId selBp = app.survival.backpack[app.backpackCursor];
+        const char* bpNm = (selBp != game::ItemId::None) ? game::getItemDef(selBp).name : "EMPTY SLOT";
+        char bphint[96];
+        std::snprintf(bphint, sizeof(bphint), "%s   |   [A] SWAP WITH HAND SLOT %d   [B] CLOSE", bpNm, app.survival.activeSlot + 1);
+        u.drawTextSimple(380, 424, 520, 30, 16.0f, 2, bphint, 0.94f, 0.92f, 0.84f, 0.96f);
     }
 
     if (!app.missingAssetWarning.empty()) {
@@ -1801,7 +1914,9 @@ void renderFrame(App& app, float dt) {
         pitch = kTitleCamPitch + std::cos(app.stateTime * 0.19f) * 0.01f;
         fovDeg = 70.0f;
     } else {
-        camPos.y += 1.52f;
+        float eyeH = app.player.crouching ? 1.05f : 1.52f;
+        float bob = (app.player.grounded || app.player.climbing) ? std::sin(app.player.walkBobPhase) * 0.045f : 0.0f;
+        camPos.y += eyeH + bob;
     }
 
     float cp = std::cos(pitch), sp = std::sin(pitch);
@@ -1869,6 +1984,12 @@ void renderFrame(App& app, float dt) {
     fubo.skyHor[0] = skyPal.skyHor[0]; fubo.skyHor[1] = skyPal.skyHor[1]; fubo.skyHor[2] = skyPal.skyHor[2]; fubo.skyHor[3] = 1.0f;
     fubo.sunCol[0] = skyPal.sunCol[0]; fubo.sunCol[1] = skyPal.sunCol[1]; fubo.sunCol[2] = skyPal.sunCol[2]; fubo.sunCol[3] = 1.0f;
     fubo.ambSky[0] = skyPal.ambSky[0]; fubo.ambSky[1] = skyPal.ambSky[1]; fubo.ambSky[2] = skyPal.ambSky[2]; fubo.ambSky[3] = 1.0f;
+    if (app.scene.kind == SceneKind::Level0) {
+        app.survival.computePointLight(app.player.feetPos, app.world, app.stateTime, fubo.pointPos, fubo.pointCol);
+    } else {
+        fubo.pointPos[3] = 0.0f;
+        fubo.pointCol[3] = 0.0f;
+    }
 
     dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 0, frameUboAddr, 2 * DK_UNIFORM_BUF_ALIGNMENT);
     dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, frameUboAddr, 2 * DK_UNIFORM_BUF_ALIGNMENT);
@@ -1916,10 +2037,10 @@ void renderFrame(App& app, float dt) {
 
         DkResHandle lastShTex = app.ui.whiteTex;
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, lastShTex);
-        for (const auto& inst : app.scene.instances) {
+        auto emitShadowInst = [&](uint32_t idx) {
+            const auto& inst = app.scene.instances[idx];
             const auto& mat = app.scene.mats[inst.mat_id];
-            if (mat.flags & (pksc::kMatFlagTransparent | pksc::kMatFlagWater)) continue;
-            // Exact light-space XY frustum test so tall cliffs/trees overhead along sunDir never pop out of shadows!
+            if (mat.flags & (pksc::kMatFlagTransparent | pksc::kMatFlagWater)) return;
             m3d::Vec3 c = {
                 0.5f * (inst.world_aabb_min[0] + inst.world_aabb_max[0]),
                 0.5f * (inst.world_aabb_min[1] + inst.world_aabb_max[1]),
@@ -1928,8 +2049,7 @@ void renderFrame(App& app, float dt) {
             float hx = 0.5f * (inst.world_aabb_max[0] - inst.world_aabb_min[0]);
             float hy = 0.5f * (inst.world_aabb_max[1] - inst.world_aabb_min[1]);
             float hz = 0.5f * (inst.world_aabb_max[2] - inst.world_aabb_min[2]);
-            // Skip tiny grass tufts/pebbles in shadow pass (massive Switch/Ryujinx speedup with zero visual loss)
-            if (hx < 0.75f && hy < 0.75f && hz < 0.75f) continue;
+            if (hx < 0.75f && hy < 0.75f && hz < 0.75f) return;
             m3d::Vec3 rel = c - snappedTarget;
             float rx = hx * std::fabs(lightRight.x) + hy * std::fabs(lightRight.y) + hz * std::fabs(lightRight.z);
             float ry = hx * std::fabs(lightUp.x)    + hy * std::fabs(lightUp.y)    + hz * std::fabs(lightUp.z);
@@ -1938,7 +2058,7 @@ void renderFrame(App& app, float dt) {
             if (std::fabs(m3d::dot(rel, lightRight)) > kShadowRadius + rx ||
                 std::fabs(m3d::dot(rel, lightUp))    > kShadowRadius + ry ||
                 dZ + rz < -220.0f || dZ - rz > 260.0f) {
-                continue;
+                return;
             }
             const auto& mesh = app.scene.meshes[inst.mesh_id];
             DrawUBO dubo{};
@@ -1959,6 +2079,11 @@ void renderFrame(App& app, float dt) {
                 }
             }
             dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, mesh.idx_count, 1, mesh.idx_offset, static_cast<int32_t>(mesh.vtx_offset), 0);
+        };
+        if (app.scene.renderGrid.built) {
+            app.scene.renderGrid.queryShadowCasters(snappedTarget, lightRight, lightUp, lightFwd, kShadowRadius, emitShadowInst);
+        } else {
+            for (uint32_t i = 0; i < app.scene.instances.size(); ++i) emitShadowInst(i);
         }
 
         // Flush shadow map writes to texture cache before main pass reads uShadowMap
@@ -2056,14 +2181,16 @@ void renderFrame(App& app, float dt) {
         };
 
         const bool distCull = (app.scene.kind == SceneKind::Level0);
-        for (uint32_t idx = 0; idx < app.scene.instances.size(); ++idx) {
+        static std::vector<uint32_t> opaqueList;
+        opaqueList.clear();
+        opaqueList.reserve(2048);
+
+        auto testInstance = [&](uint32_t idx) {
             const auto& inst = app.scene.instances[idx];
             if (app.settings.frustumCull && !frustum.intersectsAABB(inst.world_aabb_min, inst.world_aabb_max)) {
-                culled++;
-                continue;
+                return;
             }
             if (distCull) {
-                // Closest point on AABB to camera so huge cliffs don't pop early, while far geometry culls right behind 100% fog!
                 float dx = std::max({inst.world_aabb_min[0] - camPos.x, 0.0f, camPos.x - inst.world_aabb_max[0]});
                 float dy = std::max({inst.world_aabb_min[1] - camPos.y, 0.0f, camPos.y - inst.world_aabb_max[1]});
                 float dz = std::max({inst.world_aabb_min[2] - camPos.z, 0.0f, camPos.z - inst.world_aabb_max[2]});
@@ -2079,15 +2206,118 @@ void renderFrame(App& app, float dt) {
                     (sz < 6.0f && nearDist2 > smallCull * smallCull) ||
                     (sz < 18.0f && nearDist2 > medCull * medCull) ||
                     (nearDist2 > rd * rd)) {
-                    culled++;
-                    continue;
+                    return;
                 }
             }
             if (app.scene.mats[inst.mat_id].flags & pksc::kMatFlagTransparent) {
                 transparentList.push_back(idx);
-                continue;
+            } else {
+                opaqueList.push_back(idx);
             }
-            drawInstance(inst);
+        };
+
+        if (app.scene.renderGrid.built) {
+            app.scene.renderGrid.queryVisible(frustum, app.settings.frustumCull, camPos, distCull ? rd : 0.0f, testInstance);
+        } else {
+            for (uint32_t i = 0; i < app.scene.instances.size(); ++i) testInstance(i);
+        }
+        // Sort visible opaque draws by material to collapse GPU texture descriptor binds
+        std::sort(opaqueList.begin(), opaqueList.end(), [&](uint32_t a, uint32_t b) {
+            return app.scene.instances[a].mat_id < app.scene.instances[b].mat_id;
+        });
+        for (uint32_t idx : opaqueList) drawInstance(app.scene.instances[idx]);
+        culled = static_cast<uint32_t>(app.scene.instances.size()) - drawn - static_cast<uint32_t>(transparentList.size());
+
+        // ---------- Pass 2b: Procedural 3D World FX (Campfire flames, Ropes, Pitons, Flares, Dropped Items, Held Item) ----------
+        if (app.scene.kind == SceneKind::Level0 && app.worldFx.ready) {
+            dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.worldFx.vtxMem), dkMemBlockGetSize(app.worldFx.vtxMem));
+            dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.worldFx.idxMem));
+            dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, app.ui.whiteTex);
+            lastTex = app.ui.whiteTex;
+
+            auto drawFx = [&](const m3d::Mat4& model, float r, float g, float b, bool emissive, bool pyramid) {
+                DrawUBO dubo{};
+                std::memcpy(dubo.model, model.m, sizeof(dubo.model));
+                dubo.baseColor[0] = r; dubo.baseColor[1] = g; dubo.baseColor[2] = b; dubo.baseColor[3] = 1.0f;
+                dubo.uvScale[0] = 1.0f; dubo.uvScale[1] = 1.0f;
+                dubo.flags[0] = 0u;
+                dubo.flags[1] = emissive ? 64u : 0u;
+                dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(dubo), &dubo);
+                dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles,
+                                    pyramid ? app.worldFx.pyrIdxCnt : app.worldFx.boxIdxCnt,
+                                    1, pyramid ? app.worldFx.pyrIdxOff : app.worldFx.boxIdxOff, 0, 0);
+            };
+
+            const float t = app.stateTime;
+            // Lit campfire flames & rising ember sparks
+            for (const auto& cf : app.world.campfires) {
+                if (!cf.lit) continue;
+                float fl = 0.85f + 0.25f * std::sin(t * 14.0f);
+                drawFx(fx::WorldFxMeshes::makeTRS({cf.pos.x, cf.pos.y + 0.2f, cf.pos.z}, t * 1.8f, {0.95f, 1.55f * fl, 0.95f}), 1.0f, 0.36f, 0.05f, true, true);
+                drawFx(fx::WorldFxMeshes::makeTRS({cf.pos.x, cf.pos.y + 0.3f, cf.pos.z}, -t * 2.5f, {0.55f, 1.15f * fl, 0.55f}), 1.0f, 0.82f, 0.18f, true, true);
+                for (int e = 0; e < 3; ++e) {
+                    float ph = std::fmod(t * 0.9f + e * 0.33f, 1.0f);
+                    float ex = cf.pos.x + std::sin(t * 3.0f + e * 2.1f) * 0.45f;
+                    float ez = cf.pos.z + std::cos(t * 2.7f + e * 1.9f) * 0.45f;
+                    drawFx(fx::WorldFxMeshes::makeTRS({ex, cf.pos.y + 0.6f + ph * 3.2f, ez}, t * 4.0f, {0.10f, 0.10f, 0.10f}), 1.0f, 0.65f, 0.12f, true, false);
+                }
+            }
+            // Deployed climbable ropes (anchor knot + hanging braided rope line)
+            for (const auto& r : app.survival.ropes) {
+                drawFx(fx::WorldFxMeshes::makeTRS(r.topPos, 0.0f, {0.36f, 0.26f, 0.36f}), 0.48f, 0.38f, 0.22f, false, false);
+                drawFx(fx::WorldFxMeshes::makeTRS({r.topPos.x, r.topPos.y - r.length * 0.5f, r.topPos.z}, 0.0f, {0.14f, r.length, 0.14f}), 0.62f, 0.48f, 0.26f, false, false);
+            }
+            // Placed piton spikes
+            for (const auto& pit : app.survival.pitons) {
+                drawFx(fx::WorldFxMeshes::makeTRS(pit.pos, 0.0f, {0.18f, 0.18f, 0.48f}), 0.72f, 0.76f, 0.82f, false, false);
+            }
+            // Burning Signal Flares (red tube + bright flickering flame + rising red smoke)
+            for (const auto& fl : app.survival.flares) {
+                drawFx(fx::WorldFxMeshes::makeTRS(fl.pos, 0.0f, {0.14f, 0.42f, 0.14f}), 0.85f, 0.12f, 0.10f, false, false);
+                float fsc = 0.85f + 0.25f * std::sin(t * 22.0f);
+                drawFx(fx::WorldFxMeshes::makeTRS({fl.pos.x, fl.pos.y + 0.22f, fl.pos.z}, t * 5.0f, {0.28f * fsc, 0.65f * fsc, 0.28f * fsc}), 1.0f, 0.18f, 0.12f, true, true);
+                for (int s = 0; s < 3; ++s) {
+                    float ph = std::fmod(t * 0.55f + s * 0.33f, 1.0f);
+                    drawFx(fx::WorldFxMeshes::makeTRS({fl.pos.x + std::sin(t + s) * 0.3f, fl.pos.y + 0.8f + ph * 5.5f, fl.pos.z}, t, {0.35f + ph * 0.8f, 0.35f + ph * 0.6f, 0.35f + ph * 0.8f}), 0.92f, 0.24f, 0.20f, true, false);
+                }
+            }
+            // 3D Dropped Ground Items (bobbing rotating color-coded pickups)
+            for (const auto& di : app.survival.droppedItems) {
+                const auto& def = game::getItemDef(di.id);
+                float by = di.pos.y + 0.18f + 0.07f * std::sin(t * 3.0f + di.bobPhase);
+                drawFx(fx::WorldFxMeshes::makeTRS({di.pos.x, by, di.pos.z}, t * 1.4f + di.bobPhase, {0.36f, 0.28f, 0.36f}), def.color[0], def.color[1], def.color[2], false, false);
+            }
+            // Summit Peak Rescue Beacon (visible gold-crimson diamond pillar at the summit!)
+            drawFx(fx::WorldFxMeshes::makeTRS({app.world.peakPos.x, app.world.peakPos.y + 4.5f, app.world.peakPos.z}, t * 0.8f, {1.8f, 9.0f, 1.8f}), 1.0f, 0.78f, 0.24f, true, true);
+
+            // First-person held item / climbing hands in bottom-right view (depth test off -> never clips into walls!)
+            if (app.state == AppState::Playing && app.overlay == Overlay::None) {
+                DkDepthStencilState dsFp; dkDepthStencilStateDefaults(&dsFp);
+                dsFp.depthTestEnable = false; dsFp.depthWriteEnable = false;
+                dkCmdBufBindDepthStencilState(cmd, &dsFp);
+                float hb = std::sin(app.player.walkBobPhase) * 0.018f;
+                if (app.player.climbing) {
+                    // Two scout climbing hands grabbing the rock face!
+                    float lBob = std::sin(app.player.walkBobPhase) * 0.06f;
+                    m3d::Vec3 lh = camPos + forward * 0.56f - camRight * 0.26f + camUp * (-0.16f + lBob);
+                    m3d::Vec3 rh = camPos + forward * 0.56f + camRight * 0.26f + camUp * (-0.16f - lBob);
+                    drawFx(fx::WorldFxMeshes::makeBasis(lh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), 0.88f, 0.68f, 0.50f, false, false);
+                    drawFx(fx::WorldFxMeshes::makeBasis(rh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), 0.88f, 0.68f, 0.50f, false, false);
+                } else {
+                    game::ItemId held = app.survival.slots[app.survival.activeSlot];
+                    if (held != game::ItemId::None) {
+                        const auto& def = game::getItemDef(held);
+                        m3d::Vec3 hp = camPos + forward * 0.58f + camRight * 0.28f + camUp * (-0.23f + hb);
+                        bool glow = (held == game::ItemId::Lantern && app.survival.lanternOn);
+                        drawFx(fx::WorldFxMeshes::makeBasis(hp, camRight, camUp, forward, {0.13f, 0.17f, 0.13f}),
+                               def.color[0], def.color[1], def.color[2], glow, held == game::ItemId::Flare);
+                    }
+                }
+                dkCmdBufBindDepthStencilState(cmd, &ds);
+            }
+            // Restore scene vertex/index buffers for transparent pass
+            dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.scene.vtxMem), dkMemBlockGetSize(app.scene.vtxMem));
+            dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.scene.idxMem));
         }
 
         if (!transparentList.empty()) {
@@ -2211,6 +2441,22 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
 
     int dy = 0, dx = 0;
     readNav(kDown, ly, lx, dt, app.navRepeatTimer, dy, dx);
+
+    if (app.overlay == Overlay::Backpack) {
+        if (dx != 0) {
+            app.backpackCursor = (app.backpackCursor + dx + 4) % 4;
+            app.audio.playSfx(audio::kSfxUiHover, 0.65f);
+        }
+        if (kDown & HidNpadButton_A) {
+            app.survival.swapWithBackpack(app.backpackCursor);
+            app.audio.playSfx(audio::kSfxItemEquip, 0.85f);
+        }
+        if (kDown & (HidNpadButton_B | HidNpadButton_Down | HidNpadButton_Plus)) {
+            app.audio.playSfx(audio::kSfxUiClick, 0.7f);
+            app.overlay = Overlay::None;
+        }
+        return;
+    }
 
     if (app.overlay == Overlay::SummitVictory) {
         if (kDown & HidNpadButton_A) {
@@ -2430,6 +2676,27 @@ int main(int argc, char* argv[]) {
 
     App app;
     app.settings.load();
+
+    // Read real Switch profile nickname for Boarding Pass (fallback: "SWITCH SCOUT")
+    if (R_SUCCEEDED(accountInitialize(AccountServiceType_Application))) {
+        AccountUid uid{};
+        if (R_SUCCEEDED(accountGetPreselectedUser(&uid)) && accountUidIsValid(&uid)) {
+            AccountProfile prof{};
+            if (R_SUCCEEDED(accountGetProfile(&prof, uid))) {
+                AccountProfileBase base{};
+                if (R_SUCCEEDED(accountProfileGet(&prof, nullptr, &base)) && base.nickname[0] != '\0') {
+                    std::string nick;
+                    for (size_t i = 0; i < sizeof(base.nickname) && base.nickname[i] != '\0' && nick.size() < 16; ++i) {
+                        unsigned char ch = static_cast<unsigned char>(base.nickname[i]);
+                        if (ch >= 32 && ch <= 126) nick.push_back(static_cast<char>(ch >= 'a' && ch <= 'z' ? (ch - 32) : ch));
+                    }
+                    if (!nick.empty()) app.playerName = nick;
+                }
+                accountProfileClose(&prof);
+            }
+        }
+        accountExit();
+    }
 
     if (!initGraphics(app)) {
         writeLogLine("[BOOT] FATAL: initGraphics failed");

@@ -18,6 +18,8 @@ layout (std140, binding = 0) uniform FrameUBO {
     vec4 uSkyHor;   // rgb = sRGB horizon sky, w = unused
     vec4 uSunCol;   // rgb = linear sun color, w = unused
     vec4 uAmbSky;   // rgb = linear sky ambient, w = unused
+    vec4 uPointPos; // xyz = dynamic point light world pos, w = radius (0 = off)
+    vec4 uPointCol; // rgb = linear point light color, w = nightFactor (0..1)
 };
 
 layout (std140, binding = 1) uniform DrawUBO {
@@ -206,7 +208,25 @@ void main()
     float specAmt = ((uFlags.y & 32u) != 0u) ? 0.55 : 0.04;
     vec3 spec = vec3(1.0, 0.96, 0.85) * pow(max(dot(bumpN, halfV), 0.0), specPow) * specAmt * shadow;
 
-    vec3 lit = albedo.rgb * (ambient + sunCol) + sss + spec;
+    // Dynamic 3D Point Light (Lit Campfire / Camp Lantern / Signal Flare illuminating rocks & sand at night!)
+    vec3 ptLight = vec3(0.0);
+    if (uPointPos.w > 0.1) {
+        vec3 toPt = uPointPos.xyz - inWorldPos;
+        float ptDist = length(toPt);
+        if (ptDist < uPointPos.w) {
+            vec3 ptDir = toPt / max(ptDist, 1e-4);
+            float att = clamp(1.0 - ptDist / uPointPos.w, 0.0, 1.0);
+            att = att * att;
+            float pNdl = max(dot(bumpN, ptDir), 0.18);
+            ptLight = uPointCol.rgb * (att * pNdl);
+        }
+    }
+
+    vec3 lit = albedo.rgb * (ambient + sunCol + ptLight) + sss + spec;
+    // Emissive world FX flag (bit 6 = 64u): self-lit flames, flares, beacons
+    if ((uFlags.y & 64u) != 0u) {
+        lit = baseLin * 2.2;
+    }
 
     // Dreamy PEAK aerial perspective fog matching evalSkyLinear 1:1 (reaches 100% sky before cull edge!)
     float dist = length(inWorldPos - uEyePos.xyz);

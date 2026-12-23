@@ -70,6 +70,12 @@ enum NodeTag : uint32_t {
     kTagIconFlare = 53,
     kTagIconLantern = 54,
     kTagIconBerry = 55,
+    kTagIconPoison = 56,
+    kTagIconHeat = 57,
+    kTagIconBackpack = 58,
+    kTagIconAntidote = 59,
+    kTagIconCureAll = 60,
+    kTagIconSportsDrink = 61,
 };
 
 // Interactive group IDs on Title / FirstTimeSetup / BoardingPass

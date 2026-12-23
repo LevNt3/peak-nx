@@ -17,6 +17,8 @@ layout (std140, binding = 0) uniform FrameUBO {
     vec4 uSkyHor;
     vec4 uSunCol;
     vec4 uAmbSky;
+    vec4 uPointPos;
+    vec4 uPointCol;
 };
 
 layout (std140, binding = 1) uniform DrawUBO {
