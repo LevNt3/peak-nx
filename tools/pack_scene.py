@@ -466,7 +466,10 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
         ]
         envs = load_assets_env(paths)
         scene_file_name = "level3"
-    elif scene == "level0":
+    elif scene.startswith("level") and scene[5:].isdigit():
+        lvl_idx = int(scene[5:])
+        if not (0 <= lvl_idx <= 31):
+            raise ValueError(f"Unsupported level index: {lvl_idx} (expected 0..31)")
         paths = [
             BUNDLE_0_31,
             PEAK_DATA / "resources.assets",
@@ -476,22 +479,26 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
             PEAK_DATA / "Resources/unity default resources",
         ]
         envs = load_assets_env(paths)
-        scene_file_name = "BuildPlayer-Level_0"
+        scene_file_name = f"BuildPlayer-Level_{lvl_idx}"
     else:
         raise ValueError(f"Unsupported scene: {scene}")
 
     # Index objects across loaded serialized files
     obj_by_file_pid: dict[tuple[str, int], Any] = {}
     external_maps: dict[str, str] = {}
-    allowed_bundle_cabs = {
-        "BuildPlayer-Level_0",
-        "BuildPlayer-Level_19.sharedAssets",
-        "BuildPlayer-Level_21.sharedAssets",
-        "BuildPlayer-Level_22.sharedAssets",
-        "BuildPlayer-Level_2.sharedAssets",
-        "BuildPlayer-Level_5.sharedAssets",
-        "BuildPlayer-Level_27.sharedAssets",
-    }
+    allowed_bundle_cabs = {scene_file_name}
+    if scene.startswith("level"):
+        # Include every .sharedAssets referenced by the target BuildPlayer-Level_N
+        for label, env in envs:
+            if label != BUNDLE_0_31.name:
+                continue
+            for f in env.files.values():
+                if hasattr(f, "files") and scene_file_name in f.files:
+                    sf_target = f.files[scene_file_name]
+                    for ext in getattr(sf_target, "externals", []):
+                        ext_name = Path(getattr(ext, "path", "") or "").name
+                        if ext_name:
+                            allowed_bundle_cabs.add(ext_name)
     scene_objs: list[Any] = []
 
     for label, env in envs:
@@ -624,7 +631,7 @@ def pack_scene(scene: str, out_path: Path, target_lod: int, max_tex_dim: int, ma
                 wm, _ = get_world_and_active(tp)
                 spawn_pos = [wm[12], wm[13], wm[14]]
                 break
-    elif scene == "level0":
+    elif scene.startswith("level"):
         # Pick shore-level player SpawnPoint (avoid palm-tree/luggage sub-spawns and summit spawns)
         candidates: list[tuple[float, list[float]]] = []
         for tp, (gp, _, fp) in tr_local.items():
@@ -881,8 +888,8 @@ def verify_pksc(path: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Pack PEAK Unity scene to PKSC v1 binary")
-    ap.add_argument("--scene", choices=("title", "airport", "level0"), required=True)
+    ap = argparse.ArgumentParser(description="Pack PEAK Unity scene to PKSC v2 binary")
+    ap.add_argument("--scene", required=True, help="title, airport, or level0..level31")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--lod", type=int, default=1, help="Target LOD level for *_LOD_N meshes (default 1 for Switch budget)")
     ap.add_argument("--max-tex-dim", type=int, default=512, help="Max dim for uncompressed RGBA32/RGB24 textures")

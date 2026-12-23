@@ -3,6 +3,7 @@
 #include <cstdio>
 #include "audio.h"
 #include "gameplay.h"
+#include "quicksave.h"
 #include "spatial_grid.h"
 
 int main() {
@@ -116,5 +117,39 @@ int main() {
     assert(s.useActiveItem(false, {0.0f, 1045.0f, 80.0f}, {0, 0, 1}, {0, 0, -1}, baseStam) == game::SurvivalState::UseResult::SummitFlareWin);
     assert(s.summitReached && s.flares.size() == 1);
     std::printf("GAMEPLAY TEST OK\n");
+
+    // 4. Quicksave & ScoutProfile round-trip serialization test
+    {
+        const char* qsPath = "/tmp/peak_nx_test_qs.dat";
+        const char* prPath = "/tmp/peak_nx_test_prof.cfg";
+        world.luggage[0].opened = true;
+        world.campfires[0].lit = true;
+        assert(save::writeQuicksave(qsPath, 7, 3, {12.5f, 345.0f, 89.0f}, 1.25f, -0.3f, 0.72f, s, world));
+        auto sum = save::peekQuicksave(qsPath);
+        assert(sum.exists && sum.islandIdx == 7 && sum.ascent == 3 && std::fabs(sum.altitude - 345.0f) < 0.01f);
+
+        game::WorldData w2;
+        w2.initFallbackBiomes();
+        w2.luggage.push_back({{10.0f, 2.0f, 0.0f}, 0, 12345u, false});
+        w2.campfires.push_back({{0.0f, 308.0f, 0.0f}, 1, false});
+        game::SurvivalState s2;
+        int outIsl = 0, outAsc = 0;
+        m3d::Vec3 outPos{}; float outYaw = 0, outPitch = 0, outStam = 0;
+        assert(save::loadQuicksave(qsPath, outIsl, outAsc, outPos, outYaw, outPitch, outStam, s2, w2));
+        assert(outIsl == 7 && outAsc == 3 && std::fabs(outPos.y - 345.0f) < 0.01f);
+        assert(w2.luggage[0].opened && w2.campfires[0].lit);
+        assert(s2.ropes.size() == s.ropes.size() && s2.flares.size() == s.flares.size());
+        assert(s2.fallInjuries == s.fallInjuries);
+        save::deleteQuicksave(qsPath);
+        assert(!save::peekQuicksave(qsPath).exists);
+
+        save::ScoutProfile p1;
+        p1.skinIdx = 5; p1.totalSummits = 3; p1.bestSummitSec = 612.5f; p1.badges = save::kBadgeFirstSummit | save::kBadgeNoFalls;
+        assert(p1.save(prPath));
+        save::ScoutProfile p2;
+        assert(p2.load(prPath) && p2.skinIdx == 5 && p2.totalSummits == 3 && p2.badgeCount() == 2);
+        std::remove(prPath);
+        std::printf("QUICKSAVE & PROFILE TEST OK\n");
+    }
     return 0;
 }

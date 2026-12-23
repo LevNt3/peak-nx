@@ -264,6 +264,7 @@ struct SurvivalState {
     float maxAltitude = 0.0f;
     int luggageOpened = 0;
     int campfiresLit = 0;
+    int fallInjuries = 0;
 
     // Checkpoint, pass-out, piton, lantern, rope, & victory state
     bool hasCheckpoint = false;
@@ -313,6 +314,7 @@ struct SurvivalState {
         maxAltitude = spawnPos.y;
         luggageOpened = 0;
         campfiresLit = 0;
+        fallInjuries = 0;
         hasCheckpoint = true;
         checkpointPos = spawnPos;
         pitonRestTimer = 0.0f;
@@ -397,6 +399,7 @@ struct SurvivalState {
         float dmg = std::min(fallFactor, maxVelDmg) * ascentFallDamageMul(currentAscent);
         if (dmg < 0.025f) return 0.0f;
         injury = std::clamp(injury + dmg, 0.0f, 1.0f);
+        fallInjuries++;
         hurtFlashTimer = 0.45f;
         return dmg;
     }

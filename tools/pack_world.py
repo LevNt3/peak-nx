@@ -55,20 +55,21 @@ def dedupe_points(items: list[tuple[str, tuple[float, float, float], int]], min_
     return out
 
 
-def pack_world(out_path: Path) -> None:
-    print(f"Loading {BUNDLE_0_31.name} (BuildPlayer-Level_0)...")
+def pack_world(out_path: Path, level_idx: int = 0) -> None:
+    target_sf = f"BuildPlayer-Level_{level_idx}"
+    print(f"Loading {BUNDLE_0_31.name} ({target_sf})...")
     env = UnityPy.load(str(BUNDLE_0_31))
     sf = None
     for f in env.files.values():
         if hasattr(f, "files"):
             for k, inner in f.files.items():
-                if k == "BuildPlayer-Level_0":
+                if k == target_sf:
                     sf = inner
                     break
         if sf is not None:
             break
     if sf is None:
-        raise RuntimeError("BuildPlayer-Level_0 not found inside levels0-31.assetbundle")
+        raise RuntimeError(f"{target_sf} not found inside levels0-31.assetbundle")
 
     gos: dict[int, tuple[str, bool]] = {}
     trs: dict[int, tuple[int, int, tuple[float, float, float], tuple[float, float, float, float], tuple[float, float, float]]] = {}
@@ -244,11 +245,12 @@ def verify_pkwo(path: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Extract PEAK Level_0 interactables and biomes to PKWO v1")
+    ap = argparse.ArgumentParser(description="Extract PEAK Level_N interactables and biomes to PKWO v1")
+    ap.add_argument("--level", type=int, default=0, help="Island index 0..31 (default 0)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--verify", action="store_true")
     args = ap.parse_args()
-    pack_world(args.out)
+    pack_world(args.out, args.level)
     if args.verify:
         verify_pkwo(args.out)
 

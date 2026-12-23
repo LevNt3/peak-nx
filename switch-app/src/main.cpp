@@ -22,6 +22,7 @@
 #include "collision.h"
 #include "audio.h"
 #include "gameplay.h"
+#include "quicksave.h"
 #include "spatial_grid.h"
 #include "world_fx.h"
 
@@ -247,6 +248,12 @@ struct App {
 
     ui::UiRenderer ui;
     UserSettings settings;
+    save::ScoutProfile profile;
+    save::QuicksaveSummary quicksaveInfo;
+    std::vector<int> availableIslands;
+    int selectedIslandPos = 0;
+    int activeIslandIdx = 0;
+    bool pendingLoadQuicksave = false;
     SceneData scene;
     PlayerState player;
     audio::AudioEngine audio;
@@ -860,13 +867,38 @@ void executePendingSceneLoad(App& app) {
         ok = loadPkscScene(app, kAirportScenePath, "airport", SceneKind::Airport, true);
         if (!ok) app.missingAssetWarning = "MISSING sdmc:/switch/peak-nx/airport.pkscn";
     } else if (app.pendingScene == SceneKind::Level0) {
-        ok = loadPkscScene(app, kLevel0ScenePath, "level0", SceneKind::Level0, true);
-        if (!ok) app.missingAssetWarning = "MISSING sdmc:/switch/peak-nx/level0.pkscn";
-        app.world.load(kLevel0WorldPath);
-        app.survival.resetForRun(app.player.currentAscent, app.player.feetPos);
+        char scPath[128], woPath[128], lbl[32];
+        int lvl = std::clamp(app.activeIslandIdx, 0, 31);
+        std::snprintf(scPath, sizeof(scPath), "%s/level%d.pkscn", kBaseDir, lvl);
+        std::snprintf(woPath, sizeof(woPath), "%s/level%d.pkwo", kBaseDir, lvl);
+        std::snprintf(lbl, sizeof(lbl), "level%d", lvl);
+        ok = loadPkscScene(app, scPath, lbl, SceneKind::Level0, true);
+        if (!ok) {
+            app.missingAssetWarning = std::string("MISSING ") + scPath;
+        }
+        app.world.load(woPath);
+        if (app.pendingLoadQuicksave) {
+            app.pendingLoadQuicksave = false;
+            int loadedIsland = lvl, loadedAscent = app.player.currentAscent;
+            if (save::loadQuicksave(save::kQuicksavePath, loadedIsland, loadedAscent,
+                                    app.player.feetPos, app.player.yaw, app.player.pitch, app.player.stamina,
+                                    app.survival, app.world)) {
+                app.activeIslandIdx = loadedIsland;
+                app.player.currentAscent = loadedAscent;
+                app.survival.showToast("CLIMB RESUMED FROM QUICKSAVE", 2.5f);
+                writeLogLine("[SAVE] resumed run from quicksave.dat");
+            } else {
+                app.survival.resetForRun(app.player.currentAscent, app.player.feetPos);
+            }
+        } else {
+            app.survival.resetForRun(app.player.currentAscent, app.player.feetPos);
+        }
         app.prevPassOutActive = false;
         app.wasGrounded = true;
         app.preLandVelY = 0.0f;
+    }
+    if (app.pendingScene == SceneKind::Title) {
+        app.quicksaveInfo = save::peekQuicksave();
     }
     app.pendingScene = SceneKind::None;
     app.state = app.pendingNextState;
@@ -1116,6 +1148,21 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
                 app.settings.maxUnlockedAscent = std::min(7, p.currentAscent + 1);
                 app.settings.save();
             }
+            // Update Scout Profile stats & award earned PEAK badges
+            app.profile.totalSummits++;
+            app.profile.totalLuggage += app.survival.luggageOpened;
+            app.profile.totalCampfires += app.survival.campfiresLit;
+            if (app.profile.bestSummitSec <= 0.0f || app.survival.runElapsedSec < app.profile.bestSummitSec) {
+                app.profile.bestSummitSec = app.survival.runElapsedSec;
+            }
+            app.profile.badges |= save::kBadgeFirstSummit;
+            if (app.survival.fallInjuries == 0) app.profile.badges |= save::kBadgeNoFalls;
+            if (app.survival.campfiresLit >= 3) app.profile.badges |= save::kBadgeCampChef;
+            if (app.survival.luggageOpened >= 10) app.profile.badges |= save::kBadgeLootHoarder;
+            if (p.currentAscent >= 1) app.profile.badges |= save::kBadgeAscentMaster;
+            app.profile.save();
+            save::deleteQuicksave();
+            app.quicksaveInfo = save::QuicksaveSummary{};
             app.audio.playSfx(audio::kSfxSummitWin, 0.95f);
             app.overlay = Overlay::SummitVictory;
             return;
@@ -1531,6 +1578,17 @@ void buildUI(App& app) {
         st.disabledGroupMask = (1u << pkui::kGroupTitleHost) | (1u << pkui::kGroupTitleJoin);
         // Render PEAK's real Unity MainPage (51 real nodes: Logo, tilted UI_Blur_Arrow signs, NextLevelUI, DevMessage, studio logos)
         u.renderUnityPage(pkui::kPageTitleMain, st);
+        // If a saved climb exists on SD card, offer instant 1-button Continue!
+        if (app.overlay == Overlay::None && app.quicksaveInfo.exists) {
+            static const char* kBioNames[5] = {"SHORE", "TROPICS", "ALPINE", "CALDERA", "THE PEAK"};
+            int bi = std::clamp(app.quicksaveInfo.biomeIdx, 0, 4);
+            char qbuf[112];
+            std::snprintf(qbuf, sizeof(qbuf), "[Y] CONTINUE CLIMB  (LEVEL_%d | %s | %.0fm)",
+                          app.quicksaveInfo.islandIdx, kBioNames[bi], app.quicksaveInfo.altitude);
+            drawBlurPanel(app, 36, 650, 560, 42, 0.16f, 0.44f, 0.28f, 0.92f);
+            u.drawOutlineByTag(pkui::kTagIconOutline, 34, 648, 564, 46, 4.0f, 0.95f, 0.94f, 0.80f, 0.94f);
+            u.drawTextSimple(44, 654, 544, 34, 19.0f, 2, qbuf, 0.98f, 0.96f, 0.86f, 1.0f);
+        }
     } else if (app.state == AppState::Playing) {
         const bool isLevel0 = (app.scene.kind == SceneKind::Level0);
 
@@ -1821,6 +1879,14 @@ void buildUI(App& app) {
         st.bpAscentDesc = kAscDescs[idx];
         // Real Unity BoardingPass (33 real nodes from level3, hardware stencil-masked to Panel's rounded ticket!)
         u.renderUnityPage(pkui::kPageBoardingPass, st);
+        if (app.availableIslands.size() > 1) {
+            int isl = app.availableIslands[std::clamp(app.selectedIslandPos, 0, static_cast<int>(app.availableIslands.size()) - 1)];
+            char ibuf[80];
+            std::snprintf(ibuf, sizeof(ibuf), "DESTINATION: ISLAND LEVEL_%d   ([UP/DOWN] %zu ISLANDS)",
+                          isl, app.availableIslands.size());
+            drawBlurPanel(app, 340, 504, 600, 34, 0.12f, 0.20f, 0.34f, 0.88f);
+            u.drawTextSimple(340, 507, 600, 28, 17.0f, 2, ibuf, 0.95f, 0.94f, 0.80f, 1.0f);
+        }
         drawBlurPanel(app, 310, 548, 660, 36, 0.08f, 0.10f, 0.14f, 0.78f);
         u.drawTextSimple(310, 551, 660, 30, 18.0f, 2, "[LEFT/RIGHT] CHANGE ASCENT   [A] START FLIGHT   [B] CLOSE", 0.92f, 0.90f, 0.82f, 0.98f);
     } else if (app.overlay == Overlay::Pause) {
@@ -1832,7 +1898,7 @@ void buildUI(App& app) {
             "SETTINGS",
             app.player.flyMode ? "SWITCH TO WALK/CLIMB" : "SWITCH TO FREE-FLY",
             (app.scene.kind == SceneKind::Level0) ? "RETURN TO AIRPORT" : "WARP TO LEVEL_0",
-            "RETURN TO TITLE",
+            (app.scene.kind == SceneKind::Level0) ? "SAVE & RETURN TO TITLE" : "RETURN TO TITLE",
             "QUIT",
         };
         for (int i = 0; i < 6; ++i) {
@@ -1844,17 +1910,21 @@ void buildUI(App& app) {
         }
     } else if (app.overlay == Overlay::SummitVictory) {
         u.drawRect(0, 0, 1280, 720, 0.04f, 0.06f, 0.08f, 0.72f);
-        drawBlurPanel(app, 300, 130, 680, 460, 0.90f, 0.88f, 0.78f, 0.98f);
-        u.drawTextSimple(320, 158, 640, 52, 42.0f, 2, "PEAK CONQUERED!", 0.19f, 0.29f, 0.82f, 1.0f);
+        drawBlurPanel(app, 290, 118, 700, 484, 0.90f, 0.88f, 0.78f, 0.98f);
+        u.drawTextSimple(310, 142, 660, 52, 42.0f, 2, "PEAK CONQUERED!", 0.19f, 0.29f, 0.82f, 1.0f);
         int mins = static_cast<int>(app.survival.runElapsedSec) / 60;
         int secs = static_cast<int>(app.survival.runElapsedSec) % 60;
-        char s1[96], s2[96], s3[96];
-        std::snprintf(s1, sizeof(s1), "CLIMB TIME: %02d:%02d   |   MAX ALTITUDE: %.0fm", mins, secs, app.survival.maxAltitude);
-        std::snprintf(s2, sizeof(s2), "LUGGAGE OPENED: %d   |   CAMPFIRES LIT: %d", app.survival.luggageOpened, app.survival.campfiresLit);
-        std::snprintf(s3, sizeof(s3), "MAX UNLOCKED ASCENT: %d", app.settings.maxUnlockedAscent);
-        u.drawTextSimple(320, 240, 640, 34, 22.0f, 2, s1, 0.26f, 0.20f, 0.18f, 1.0f);
-        u.drawTextSimple(320, 286, 640, 34, 22.0f, 2, s2, 0.26f, 0.20f, 0.18f, 1.0f);
-        u.drawTextSimple(320, 336, 640, 36, 24.0f, 2, s3, 0.14f, 0.50f, 0.34f, 1.0f);
+        int pbM = static_cast<int>(app.profile.bestSummitSec) / 60;
+        int pbS = static_cast<int>(app.profile.bestSummitSec) % 60;
+        char s1[96], s2[96], s3[96], s4[96];
+        std::snprintf(s1, sizeof(s1), "CLIMB TIME: %02d:%02d  (PB %02d:%02d)  |  ALT: %.0fm", mins, secs, pbM, pbS, app.survival.maxAltitude);
+        std::snprintf(s2, sizeof(s2), "LUGGAGE: %d   |   CAMPFIRES: %d   |   FALLS: %d", app.survival.luggageOpened, app.survival.campfiresLit, app.survival.fallInjuries);
+        std::snprintf(s3, sizeof(s3), "MAX UNLOCKED ASCENT: %d   |   TOTAL SUMMITS: %d", app.settings.maxUnlockedAscent, app.profile.totalSummits);
+        std::snprintf(s4, sizeof(s4), "SCOUT BADGES EARNED: %d / 6", app.profile.badgeCount());
+        u.drawTextSimple(310, 214, 660, 34, 21.0f, 2, s1, 0.26f, 0.20f, 0.18f, 1.0f);
+        u.drawTextSimple(310, 256, 660, 34, 21.0f, 2, s2, 0.26f, 0.20f, 0.18f, 1.0f);
+        u.drawTextSimple(310, 302, 660, 34, 22.0f, 2, s3, 0.14f, 0.50f, 0.34f, 1.0f);
+        u.drawTextSimple(310, 346, 660, 34, 22.0f, 2, s4, 0.72f, 0.42f, 0.12f, 1.0f);
         drawBlurPanel(app, 420, 412, 440, 52, 0.19f, 0.29f, 0.96f, 1.0f);
         u.drawTextSimple(420, 418, 440, 40, 24.0f, 2, "[A] RETURN TO AIRPORT", 0.98f, 0.98f, 0.96f, 1.0f);
         u.drawTextSimple(320, 494, 640, 30, 18.0f, 2, "[B] KEEP EXPLORING SUMMIT", 0.36f, 0.28f, 0.24f, 0.90f);
@@ -2341,7 +2411,8 @@ void renderFrame(App& app, float dt) {
                 dkCmdBufBindDepthStencilState(cmd, &dsFp);
                 float hb = std::sin(app.player.walkBobPhase) * 0.018f;
                 if (app.player.climbing) {
-                    // Two real 3D PEAK Chubby Hands grabbing the rock/climbing wall!
+                    // Two real 3D PEAK Chubby Hands grabbing the rock/climbing wall, tinted with Scout skin!
+                    const auto& skin = save::getScoutSkin(app.profile.skinIdx);
                     float lBob = std::sin(app.player.walkBobPhase) * 0.06f;
                     m3d::Vec3 lh = camPos + forward * 0.56f - camRight * 0.26f + camUp * (-0.16f + lBob);
                     m3d::Vec3 rh = camPos + forward * 0.56f + camRight * 0.26f + camUp * (-0.16f - lBob);
@@ -2353,11 +2424,11 @@ void renderFrame(App& app, float dt) {
                     rastHand.frontFace = DkFrontFace_CW;
                     rastHand.cullMode = DkFace_None;
                     dkCmdBufBindRasterizerState(cmd, &rastHand);
-                    if (!drawRealItem(pkit::kSlotHand, lm, 0.74f, 0.50f, 0.32f, false)) {
-                        drawFx(fx::WorldFxMeshes::makeBasis(lh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), 0.88f, 0.68f, 0.50f, false, false);
+                    if (!drawRealItem(pkit::kSlotHand, lm, skin.rgb[0], skin.rgb[1], skin.rgb[2], false)) {
+                        drawFx(fx::WorldFxMeshes::makeBasis(lh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), skin.rgb[0], skin.rgb[1], skin.rgb[2], false, false);
                     }
-                    if (!drawRealItem(pkit::kSlotHand, rm, 0.74f, 0.50f, 0.32f, false)) {
-                        drawFx(fx::WorldFxMeshes::makeBasis(rh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), 0.88f, 0.68f, 0.50f, false, false);
+                    if (!drawRealItem(pkit::kSlotHand, rm, skin.rgb[0], skin.rgb[1], skin.rgb[2], false)) {
+                        drawFx(fx::WorldFxMeshes::makeBasis(rh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), skin.rgb[0], skin.rgb[1], skin.rgb[2], false, false);
                     }
                     DkRasterizerState rastBack; dkRasterizerStateDefaults(&rastBack);
                     rastBack.frontFace = DkFrontFace_CW;
@@ -2608,11 +2679,20 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
                 app.audio.playSfx(audio::kSfxUiHover, 0.75f);
             }
         }
+        if (dy != 0 && app.availableIslands.size() > 1) {
+            int n = static_cast<int>(app.availableIslands.size());
+            app.selectedIslandPos = (app.selectedIslandPos + dy + n) % n;
+            app.audio.playSfx(audio::kSfxUiHover, 0.75f, 1.06f);
+        }
         if (kDown & HidNpadButton_A) {
             app.player.currentAscent = app.boardingAscent;
+            app.activeIslandIdx = app.availableIslands.empty() ? 0
+                : app.availableIslands[std::clamp(app.selectedIslandPos, 0, static_cast<int>(app.availableIslands.size()) - 1)];
+            app.pendingLoadQuicksave = false;
             app.audio.playSfx(audio::kSfxBoardingStart, 0.95f);
-            startSceneTransition(app, SceneKind::Level0, AppState::Playing,
-                                 "BOARDING FLIGHT", "Flying to Island Level_0...");
+            char sub[64];
+            std::snprintf(sub, sizeof(sub), "Flying to Island Level_%d...", app.activeIslandIdx);
+            startSceneTransition(app, SceneKind::Level0, AppState::Playing, "BOARDING FLIGHT", sub);
             return;
         }
         if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) {
@@ -2642,10 +2722,19 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
                     if (app.scene.kind == SceneKind::Level0) {
                         startSceneTransition(app, SceneKind::Airport, AppState::Playing, "AIRPORT", "Loading Terminal...");
                     } else {
+                        app.activeIslandIdx = app.availableIslands.empty() ? 0 : app.availableIslands[0];
+                        app.pendingLoadQuicksave = false;
                         startSceneTransition(app, SceneKind::Level0, AppState::Playing, "BOARDING FLIGHT", "Loading Level_0...");
                     }
                     break;
                 case 4:
+                    if (app.scene.kind == SceneKind::Level0) {
+                        if (save::writeQuicksave(save::kQuicksavePath, app.activeIslandIdx, app.player.currentAscent,
+                                                 app.player.feetPos, app.player.yaw, app.player.pitch, app.player.stamina,
+                                                 app.survival, app.world)) {
+                            writeLogLine("[SAVE] wrote quicksave.dat on exit to title");
+                        }
+                    }
                     startSceneTransition(app, SceneKind::Title, AppState::Title, "TITLE", "Loading Beach...");
                     break;
                 case 5: app.shouldQuit = true; break;
@@ -2666,6 +2755,16 @@ void updateInputAndState(App& app, float dt, u64 kDown, u64 kHeld, float lx, flo
     }
 
     if (app.state == AppState::Title) {
+        if ((kDown & HidNpadButton_Y) && app.quicksaveInfo.exists) {
+            app.audio.playSfx(audio::kSfxBoardingStart, 0.9f);
+            app.activeIslandIdx = app.quicksaveInfo.islandIdx;
+            app.player.currentAscent = app.quicksaveInfo.ascent;
+            app.pendingLoadQuicksave = true;
+            char sub[64];
+            std::snprintf(sub, sizeof(sub), "Resuming Island Level_%d...", app.activeIslandIdx);
+            startSceneTransition(app, SceneKind::Level0, AppState::Playing, "RESUMING CLIMB", sub);
+            return;
+        }
         if (dy != 0) {
             app.titleCursor = (app.titleCursor + dy + 7) % 7;
             app.audio.playSfx(audio::kSfxUiHover, 0.7f);
@@ -2742,6 +2841,15 @@ int main(int argc, char* argv[]) {
 
     App app;
     app.settings.load();
+    app.profile.load();
+    app.quicksaveInfo = save::peekQuicksave();
+    for (int i = 0; i <= 31; ++i) {
+        char p[128];
+        std::snprintf(p, sizeof(p), "%s/level%d.pkscn", kBaseDir, i);
+        struct stat st{};
+        if (stat(p, &st) == 0 && st.st_size > 1024) app.availableIslands.push_back(i);
+    }
+    if (app.availableIslands.empty()) app.availableIslands.push_back(0);
 
     // Read real Switch profile nickname for Boarding Pass (fallback: "SWITCH SCOUT")
     if (R_SUCCEEDED(accountInitialize(AccountServiceType_Application))) {
