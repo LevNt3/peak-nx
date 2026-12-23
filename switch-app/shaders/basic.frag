@@ -161,7 +161,11 @@ void main()
     vec4 albedo;
     if ((uFlags.y & 32u) != 0u) {
         float foam = smoothstep(0.54, 0.78, mask) * 0.58;
-        albedo = vec4(mix(baseLin, vec3(0.88, 0.96, 0.98), foam), 0.94);
+        // Fresnel sky reflection on rolling ocean surface
+        float wFresnel = pow(1.0 - max(dot(bumpN, viewDir), 0.0), 3.0) * 0.42;
+        vec3 reflSky = evalSkyLinear(reflect(-viewDir, bumpN), normalize(uSunDir.xyz));
+        vec3 waterCol = mix(baseLin, reflSky * 0.55, wFresnel);
+        albedo = vec4(mix(waterCol, vec3(0.90, 0.97, 0.99), foam), 0.94);
     } else if ((uFlags.y & 8u) != 0u) {
         // Painterly rock/bark tonal variation (matches W/Peak_Rock & W/Peak_Standard)
         albedo = vec4(baseLin * mix(0.76, 1.22, mask), uBaseColor.a);

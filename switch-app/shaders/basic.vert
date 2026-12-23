@@ -37,6 +37,20 @@ layout (location = 3) out vec4 outLightPos;
 void main()
 {
     vec4 worldPos = uModel * vec4(inPos, 1.0);
+    float time = uSunDir.w;
+    // Gentle tropical wind sway on alpha-cutout palm fronds & shore beach grass
+    if ((uFlags.y & 1u) != 0u) {
+        float gust = sin(time * 2.1 + worldPos.x * 0.24 + worldPos.z * 0.19)
+                   + 0.45 * cos(time * 3.7 + worldPos.y * 0.35);
+        float weight = clamp(inUV.y, 0.0, 1.0) * 0.085;
+        worldPos.x += gust * weight;
+        worldPos.z += gust * weight * 0.65;
+    }
+    // Subtle rolling ocean swell on GD/Water-GD surfaces
+    if ((uFlags.y & 32u) != 0u) {
+        worldPos.y += sin(time * 1.35 + worldPos.x * 0.09 + worldPos.z * 0.07) * 0.16
+                    + cos(time * 0.95 - worldPos.x * 0.05 + worldPos.z * 0.11) * 0.10;
+    }
     gl_Position = uViewProj * worldPos;
     outWorldPos = worldPos.xyz;
     mat3 m3 = mat3(uModel);

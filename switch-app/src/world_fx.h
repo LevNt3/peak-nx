@@ -4,8 +4,10 @@
 #include <cstring>
 #include <cmath>
 #include <vector>
+#include <cstdio>
 #include <deko3d.h>
 #include "pksc_format.h"
+#include "pkit_format.h"
 #include "math3d.h"
 
 namespace fx {
@@ -18,6 +20,53 @@ struct WorldFxMeshes {
     uint32_t boxIdxOff = 0, boxIdxCnt = 0;
     uint32_t pyrIdxOff = 0, pyrIdxCnt = 0;
     bool ready = false;
+
+    // Optional real 3D PEAK item & scout hand meshes loaded from items.pkit
+    DkMemBlock itemVtxMem = nullptr;
+    DkMemBlock itemIdxMem = nullptr;
+    pkit::ItemMeshDesc itemDescs[pkit::kMaxSlots] = {};
+    bool itemValid[pkit::kMaxSlots] = {};
+    bool itemsLoaded = false;
+
+    bool loadItemPack(DkDevice device, const char* path) {
+        FILE* f = std::fopen(path, "rb");
+        if (!f) return false;
+        pkit::Header hdr{};
+        if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 ||
+            std::memcmp(hdr.magic, "PKIT", 4) != 0 ||
+            hdr.version != pkit::kVersion || hdr.vtx_size == 0 || hdr.idx_size == 0) {
+            std::fclose(f);
+            return false;
+        }
+        std::vector<pkit::ItemMeshDesc> list(hdr.mesh_count);
+        if (hdr.mesh_count > 0 && std::fread(list.data(), sizeof(pkit::ItemMeshDesc), hdr.mesh_count, f) != hdr.mesh_count) {
+            std::fclose(f); return false;
+        }
+        DkMemBlockMaker mb;
+        dkMemBlockMakerDefaults(&mb, device, alignUp(hdr.vtx_size, DK_MEMBLOCK_ALIGNMENT));
+        mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        itemVtxMem = dkMemBlockCreate(&mb);
+        if (!itemVtxMem) { std::fclose(f); return false; }
+        std::fseek(f, static_cast<long>(hdr.vtx_off), SEEK_SET);
+        std::fread(dkMemBlockGetCpuAddr(itemVtxMem), 1, hdr.vtx_size, f);
+
+        dkMemBlockMakerDefaults(&mb, device, alignUp(hdr.idx_size, DK_MEMBLOCK_ALIGNMENT));
+        mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        itemIdxMem = dkMemBlockCreate(&mb);
+        if (!itemIdxMem) { dkMemBlockDestroy(itemVtxMem); itemVtxMem = nullptr; std::fclose(f); return false; }
+        std::fseek(f, static_cast<long>(hdr.idx_off), SEEK_SET);
+        std::fread(dkMemBlockGetCpuAddr(itemIdxMem), 1, hdr.idx_size, f);
+        std::fclose(f);
+
+        for (const auto& d : list) {
+            if (d.slot_id < pkit::kMaxSlots && d.idx_count > 0) {
+                itemDescs[d.slot_id] = d;
+                itemValid[d.slot_id] = true;
+            }
+        }
+        itemsLoaded = true;
+        return true;
+    }
 
     static constexpr uint32_t alignUp(uint32_t v, uint32_t a) { return (v + a - 1u) & ~(a - 1u); }
 
@@ -92,6 +141,9 @@ struct WorldFxMeshes {
     }
 
     void shutdown() {
+        if (itemVtxMem) { dkMemBlockDestroy(itemVtxMem); itemVtxMem = nullptr; }
+        if (itemIdxMem) { dkMemBlockDestroy(itemIdxMem); itemIdxMem = nullptr; }
+        itemsLoaded = false;
         if (vtxMem) { dkMemBlockDestroy(vtxMem); vtxMem = nullptr; }
         if (idxMem) { dkMemBlockDestroy(idxMem); idxMem = nullptr; }
         ready = false;

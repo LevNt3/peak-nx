@@ -44,6 +44,7 @@ constexpr const char* kBaseDir = "sdmc:/switch/peak-nx";
 constexpr const char* kPerfLogPath = "sdmc:/switch/peak-nx/perf.log";
 constexpr const char* kUiPackPath = "sdmc:/switch/peak-nx/ui.pkui";
 constexpr const char* kAudioPackPath = "sdmc:/switch/peak-nx/audio.pkau";
+constexpr const char* kItemsPackPath = "sdmc:/switch/peak-nx/items.pkit";
 constexpr const char* kTitleScenePath = "sdmc:/switch/peak-nx/title.pkscn";
 constexpr const char* kAirportScenePath = "sdmc:/switch/peak-nx/airport.pkscn";
 constexpr const char* kLevel0ScenePath = "sdmc:/switch/peak-nx/level0.pkscn";
@@ -1000,6 +1001,9 @@ bool initGraphics(App& app) {
 
     if (!initDescriptorsAndBaseTextures(app)) return false;
     app.worldFx.init(app.device);
+    if (app.worldFx.loadItemPack(app.device, kItemsPackPath)) {
+        writeLogLine("[FX] loaded real 3D PEAK items.pkit");
+    }
     writeLogLine("[BOOT] initGraphics complete");
     return true;
 }
@@ -1691,7 +1695,7 @@ void buildUI(App& app) {
                 u.drawOutlineByTag(pkui::kTagIconOutline, sx4 - 2, slotY - 2, slotSz + 4, slotSz + 4, 4.5f,
                                    bpOpen ? 1.0f : 0.90f, bpOpen ? 0.94f : 0.90f, bpOpen ? 0.65f : 0.86f, bpOpen ? 1.0f : 0.76f);
                 u.drawIconByTag(pkui::kTagIconBackpack, sx4 + 5, slotY + 5, slotSz - 10, slotSz - 10, 1.0f, 1.0f, 1.0f, 0.96f);
-                char bpCnt[8];
+                char bpCnt[16];
                 std::snprintf(bpCnt, sizeof(bpCnt), "%d/4", app.survival.backpackCount());
                 u.drawTextSimple(sx4, slotY + 2, slotSz - 4, 18, 12.0f, 4, bpCnt, 0.98f, 0.94f, 0.72f, 0.96f);
                 float bx4 = sx4 + slotSz * 0.5f - 10.0f, by4 = slotY + slotSz + 6.0f;
@@ -2228,14 +2232,31 @@ void renderFrame(App& app, float dt) {
         for (uint32_t idx : opaqueList) drawInstance(app.scene.instances[idx]);
         culled = static_cast<uint32_t>(app.scene.instances.size()) - drawn - static_cast<uint32_t>(transparentList.size());
 
-        // ---------- Pass 2b: Procedural 3D World FX (Campfire flames, Ropes, Pitons, Flares, Dropped Items, Held Item) ----------
-        if (app.scene.kind == SceneKind::Level0 && app.worldFx.ready) {
+        // ---------- Pass 2b: 3D World FX & Real 3D PEAK Item / Scout Hand Models ----------
+        if ((app.scene.kind == SceneKind::Level0 || app.scene.kind == SceneKind::Airport) && app.worldFx.ready) {
+            bool itemBufBound = false;
+            auto bindFxBufs = [&](bool useItems) {
+                if (useItems && app.worldFx.itemsLoaded) {
+                    if (!itemBufBound) {
+                        dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.worldFx.itemVtxMem), dkMemBlockGetSize(app.worldFx.itemVtxMem));
+                        dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.worldFx.itemIdxMem));
+                        itemBufBound = true;
+                    }
+                } else {
+                    if (itemBufBound) {
+                        dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.worldFx.vtxMem), dkMemBlockGetSize(app.worldFx.vtxMem));
+                        dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.worldFx.idxMem));
+                        itemBufBound = false;
+                    }
+                }
+            };
             dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(app.worldFx.vtxMem), dkMemBlockGetSize(app.worldFx.vtxMem));
             dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint32, dkMemBlockGetGpuAddr(app.worldFx.idxMem));
             dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, app.ui.whiteTex);
             lastTex = app.ui.whiteTex;
 
             auto drawFx = [&](const m3d::Mat4& model, float r, float g, float b, bool emissive, bool pyramid) {
+                bindFxBufs(false);
                 DrawUBO dubo{};
                 std::memcpy(dubo.model, model.m, sizeof(dubo.model));
                 dubo.baseColor[0] = r; dubo.baseColor[1] = g; dubo.baseColor[2] = b; dubo.baseColor[3] = 1.0f;
@@ -2248,69 +2269,114 @@ void renderFrame(App& app, float dt) {
                                     1, pyramid ? app.worldFx.pyrIdxOff : app.worldFx.boxIdxOff, 0, 0);
             };
 
-            const float t = app.stateTime;
-            // Lit campfire flames & rising ember sparks
-            for (const auto& cf : app.world.campfires) {
-                if (!cf.lit) continue;
-                float fl = 0.85f + 0.25f * std::sin(t * 14.0f);
-                drawFx(fx::WorldFxMeshes::makeTRS({cf.pos.x, cf.pos.y + 0.2f, cf.pos.z}, t * 1.8f, {0.95f, 1.55f * fl, 0.95f}), 1.0f, 0.36f, 0.05f, true, true);
-                drawFx(fx::WorldFxMeshes::makeTRS({cf.pos.x, cf.pos.y + 0.3f, cf.pos.z}, -t * 2.5f, {0.55f, 1.15f * fl, 0.55f}), 1.0f, 0.82f, 0.18f, true, true);
-                for (int e = 0; e < 3; ++e) {
-                    float ph = std::fmod(t * 0.9f + e * 0.33f, 1.0f);
-                    float ex = cf.pos.x + std::sin(t * 3.0f + e * 2.1f) * 0.45f;
-                    float ez = cf.pos.z + std::cos(t * 2.7f + e * 1.9f) * 0.45f;
-                    drawFx(fx::WorldFxMeshes::makeTRS({ex, cf.pos.y + 0.6f + ph * 3.2f, ez}, t * 4.0f, {0.10f, 0.10f, 0.10f}), 1.0f, 0.65f, 0.12f, true, false);
-                }
-            }
-            // Deployed climbable ropes (anchor knot + hanging braided rope line)
-            for (const auto& r : app.survival.ropes) {
-                drawFx(fx::WorldFxMeshes::makeTRS(r.topPos, 0.0f, {0.36f, 0.26f, 0.36f}), 0.48f, 0.38f, 0.22f, false, false);
-                drawFx(fx::WorldFxMeshes::makeTRS({r.topPos.x, r.topPos.y - r.length * 0.5f, r.topPos.z}, 0.0f, {0.14f, r.length, 0.14f}), 0.62f, 0.48f, 0.26f, false, false);
-            }
-            // Placed piton spikes
-            for (const auto& pit : app.survival.pitons) {
-                drawFx(fx::WorldFxMeshes::makeTRS(pit.pos, 0.0f, {0.18f, 0.18f, 0.48f}), 0.72f, 0.76f, 0.82f, false, false);
-            }
-            // Burning Signal Flares (red tube + bright flickering flame + rising red smoke)
-            for (const auto& fl : app.survival.flares) {
-                drawFx(fx::WorldFxMeshes::makeTRS(fl.pos, 0.0f, {0.14f, 0.42f, 0.14f}), 0.85f, 0.12f, 0.10f, false, false);
-                float fsc = 0.85f + 0.25f * std::sin(t * 22.0f);
-                drawFx(fx::WorldFxMeshes::makeTRS({fl.pos.x, fl.pos.y + 0.22f, fl.pos.z}, t * 5.0f, {0.28f * fsc, 0.65f * fsc, 0.28f * fsc}), 1.0f, 0.18f, 0.12f, true, true);
-                for (int s = 0; s < 3; ++s) {
-                    float ph = std::fmod(t * 0.55f + s * 0.33f, 1.0f);
-                    drawFx(fx::WorldFxMeshes::makeTRS({fl.pos.x + std::sin(t + s) * 0.3f, fl.pos.y + 0.8f + ph * 5.5f, fl.pos.z}, t, {0.35f + ph * 0.8f, 0.35f + ph * 0.6f, 0.35f + ph * 0.8f}), 0.92f, 0.24f, 0.20f, true, false);
-                }
-            }
-            // 3D Dropped Ground Items (bobbing rotating color-coded pickups)
-            for (const auto& di : app.survival.droppedItems) {
-                const auto& def = game::getItemDef(di.id);
-                float by = di.pos.y + 0.18f + 0.07f * std::sin(t * 3.0f + di.bobPhase);
-                drawFx(fx::WorldFxMeshes::makeTRS({di.pos.x, by, di.pos.z}, t * 1.4f + di.bobPhase, {0.36f, 0.28f, 0.36f}), def.color[0], def.color[1], def.color[2], false, false);
-            }
-            // Summit Peak Rescue Beacon (visible gold-crimson diamond pillar at the summit!)
-            drawFx(fx::WorldFxMeshes::makeTRS({app.world.peakPos.x, app.world.peakPos.y + 4.5f, app.world.peakPos.z}, t * 0.8f, {1.8f, 9.0f, 1.8f}), 1.0f, 0.78f, 0.24f, true, true);
+            auto drawRealItem = [&](uint32_t slotId, const m3d::Mat4& model, float r, float g, float b, bool emissive) -> bool {
+                if (!app.worldFx.itemsLoaded || slotId >= pkit::kMaxSlots || !app.worldFx.itemValid[slotId]) return false;
+                bindFxBufs(true);
+                const auto& d = app.worldFx.itemDescs[slotId];
+                DrawUBO dubo{};
+                std::memcpy(dubo.model, model.m, sizeof(dubo.model));
+                dubo.baseColor[0] = r; dubo.baseColor[1] = g; dubo.baseColor[2] = b; dubo.baseColor[3] = 1.0f;
+                dubo.uvScale[0] = 1.0f; dubo.uvScale[1] = 1.0f;
+                dubo.flags[0] = 0u;
+                dubo.flags[1] = emissive ? 64u : 0u;
+                dkCmdBufPushConstants(cmd, drawUboAddr, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(dubo), &dubo);
+                dkCmdBufDrawIndexed(cmd, DkPrimitive_Triangles, d.idx_count, 1, d.idx_offset, static_cast<int32_t>(d.vtx_offset), 0);
+                return true;
+            };
 
-            // First-person held item / climbing hands in bottom-right view (depth test off -> never clips into walls!)
+            const float t = app.stateTime;
+            if (app.scene.kind == SceneKind::Level0) {
+                // Lit campfire flames & rising ember sparks
+                for (const auto& cf : app.world.campfires) {
+                    if (!cf.lit) continue;
+                    float fl = 0.85f + 0.25f * std::sin(t * 14.0f);
+                    drawFx(fx::WorldFxMeshes::makeTRS({cf.pos.x, cf.pos.y + 0.2f, cf.pos.z}, t * 1.8f, {0.95f, 1.55f * fl, 0.95f}), 1.0f, 0.36f, 0.05f, true, true);
+                    drawFx(fx::WorldFxMeshes::makeTRS({cf.pos.x, cf.pos.y + 0.3f, cf.pos.z}, -t * 2.5f, {0.55f, 1.15f * fl, 0.55f}), 1.0f, 0.82f, 0.18f, true, true);
+                    for (int e = 0; e < 3; ++e) {
+                        float ph = std::fmod(t * 0.9f + e * 0.33f, 1.0f);
+                        float ex = cf.pos.x + std::sin(t * 3.0f + e * 2.1f) * 0.45f;
+                        float ez = cf.pos.z + std::cos(t * 2.7f + e * 1.9f) * 0.45f;
+                        drawFx(fx::WorldFxMeshes::makeTRS({ex, cf.pos.y + 0.6f + ph * 3.2f, ez}, t * 4.0f, {0.10f, 0.10f, 0.10f}), 1.0f, 0.65f, 0.12f, true, false);
+                    }
+                }
+                // Deployed climbable ropes (anchor knot + hanging braided rope line)
+                for (const auto& r : app.survival.ropes) {
+                    drawFx(fx::WorldFxMeshes::makeTRS(r.topPos, 0.0f, {0.36f, 0.26f, 0.36f}), 0.48f, 0.38f, 0.22f, false, false);
+                    drawFx(fx::WorldFxMeshes::makeTRS({r.topPos.x, r.topPos.y - r.length * 0.5f, r.topPos.z}, 0.0f, {0.14f, r.length, 0.14f}), 0.62f, 0.48f, 0.26f, false, false);
+                }
+                // Placed piton spikes
+                for (const auto& pit : app.survival.pitons) {
+                    drawFx(fx::WorldFxMeshes::makeTRS(pit.pos, 0.0f, {0.18f, 0.18f, 0.48f}), 0.72f, 0.76f, 0.82f, false, false);
+                }
+                // Burning Signal Flares (real 3D flare mesh + flickering flame + rising red smoke)
+                for (const auto& fl : app.survival.flares) {
+                    m3d::Mat4 fm = fx::WorldFxMeshes::makeTRS(fl.pos, 0.0f, {0.42f, 0.42f, 0.42f});
+                    if (!drawRealItem(static_cast<uint32_t>(game::ItemId::Flare), fm, 0.85f, 0.12f, 0.10f, false)) {
+                        drawFx(fx::WorldFxMeshes::makeTRS(fl.pos, 0.0f, {0.14f, 0.42f, 0.14f}), 0.85f, 0.12f, 0.10f, false, false);
+                    }
+                    float fsc = 0.85f + 0.25f * std::sin(t * 22.0f);
+                    drawFx(fx::WorldFxMeshes::makeTRS({fl.pos.x, fl.pos.y + 0.22f, fl.pos.z}, t * 5.0f, {0.28f * fsc, 0.65f * fsc, 0.28f * fsc}), 1.0f, 0.18f, 0.12f, true, true);
+                    for (int s = 0; s < 3; ++s) {
+                        float ph = std::fmod(t * 0.55f + s * 0.33f, 1.0f);
+                        drawFx(fx::WorldFxMeshes::makeTRS({fl.pos.x + std::sin(t + s) * 0.3f, fl.pos.y + 0.8f + ph * 5.5f, fl.pos.z}, t, {0.35f + ph * 0.8f, 0.35f + ph * 0.6f, 0.35f + ph * 0.8f}), 0.92f, 0.24f, 0.20f, true, false);
+                    }
+                }
+                // 3D Dropped Ground Items (real 3D PEAK meshes bobbing & rotating!)
+                for (const auto& di : app.survival.droppedItems) {
+                    const auto& def = game::getItemDef(di.id);
+                    float by = di.pos.y + 0.22f + 0.07f * std::sin(t * 3.0f + di.bobPhase);
+                    m3d::Mat4 dm = fx::WorldFxMeshes::makeTRS({di.pos.x, by, di.pos.z}, t * 1.4f + di.bobPhase, {0.42f, 0.42f, 0.42f});
+                    if (!drawRealItem(static_cast<uint32_t>(di.id), dm, def.color[0], def.color[1], def.color[2], false)) {
+                        drawFx(fx::WorldFxMeshes::makeTRS({di.pos.x, by, di.pos.z}, t * 1.4f + di.bobPhase, {0.36f, 0.28f, 0.36f}), def.color[0], def.color[1], def.color[2], false, false);
+                    }
+                }
+                // Summit Peak Rescue Beacon (visible gold-crimson diamond pillar at the summit!)
+                drawFx(fx::WorldFxMeshes::makeTRS({app.world.peakPos.x, app.world.peakPos.y + 4.5f, app.world.peakPos.z}, t * 0.8f, {1.8f, 9.0f, 1.8f}), 1.0f, 0.78f, 0.24f, true, true);
+            }
+
+            // First-person held item / real 3D Chubby Hand climbing hands (depth test off -> never clips into walls!)
             if (app.state == AppState::Playing && app.overlay == Overlay::None) {
                 DkDepthStencilState dsFp; dkDepthStencilStateDefaults(&dsFp);
                 dsFp.depthTestEnable = false; dsFp.depthWriteEnable = false;
                 dkCmdBufBindDepthStencilState(cmd, &dsFp);
                 float hb = std::sin(app.player.walkBobPhase) * 0.018f;
                 if (app.player.climbing) {
-                    // Two scout climbing hands grabbing the rock face!
+                    // Two real 3D PEAK Chubby Hands grabbing the rock/climbing wall!
                     float lBob = std::sin(app.player.walkBobPhase) * 0.06f;
                     m3d::Vec3 lh = camPos + forward * 0.56f - camRight * 0.26f + camUp * (-0.16f + lBob);
                     m3d::Vec3 rh = camPos + forward * 0.56f + camRight * 0.26f + camUp * (-0.16f - lBob);
-                    drawFx(fx::WorldFxMeshes::makeBasis(lh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), 0.88f, 0.68f, 0.50f, false, false);
-                    drawFx(fx::WorldFxMeshes::makeBasis(rh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), 0.88f, 0.68f, 0.50f, false, false);
-                } else {
+                    m3d::Vec3 negR = {-camRight.x, -camRight.y, -camRight.z};
+                    m3d::Mat4 lm = fx::WorldFxMeshes::makeBasis(lh, negR, camUp, forward, {0.22f, 0.22f, 0.22f});
+                    m3d::Mat4 rm = fx::WorldFxMeshes::makeBasis(rh, camRight, camUp, forward, {0.22f, 0.22f, 0.22f});
+                    // Disable backface culling briefly for mirrored left hand
+                    DkRasterizerState rastHand; dkRasterizerStateDefaults(&rastHand);
+                    rastHand.frontFace = DkFrontFace_CW;
+                    rastHand.cullMode = DkFace_None;
+                    dkCmdBufBindRasterizerState(cmd, &rastHand);
+                    if (!drawRealItem(pkit::kSlotHand, lm, 0.74f, 0.50f, 0.32f, false)) {
+                        drawFx(fx::WorldFxMeshes::makeBasis(lh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), 0.88f, 0.68f, 0.50f, false, false);
+                    }
+                    if (!drawRealItem(pkit::kSlotHand, rm, 0.74f, 0.50f, 0.32f, false)) {
+                        drawFx(fx::WorldFxMeshes::makeBasis(rh, camRight, camUp, forward, {0.11f, 0.14f, 0.18f}), 0.88f, 0.68f, 0.50f, false, false);
+                    }
+                    DkRasterizerState rastBack; dkRasterizerStateDefaults(&rastBack);
+                    rastBack.frontFace = DkFrontFace_CW;
+                    rastBack.cullMode = DkFace_Back;
+                    dkCmdBufBindRasterizerState(cmd, &rastBack);
+                } else if (app.scene.kind == SceneKind::Level0) {
                     game::ItemId held = app.survival.slots[app.survival.activeSlot];
                     if (held != game::ItemId::None) {
                         const auto& def = game::getItemDef(held);
                         m3d::Vec3 hp = camPos + forward * 0.58f + camRight * 0.28f + camUp * (-0.23f + hb);
                         bool glow = (held == game::ItemId::Lantern && app.survival.lanternOn);
-                        drawFx(fx::WorldFxMeshes::makeBasis(hp, camRight, camUp, forward, {0.13f, 0.17f, 0.13f}),
-                               def.color[0], def.color[1], def.color[2], glow, held == game::ItemId::Flare);
+                        float hr = glow ? 1.0f : def.color[0];
+                        float hg = glow ? 0.76f : def.color[1];
+                        float hbCol = glow ? 0.32f : def.color[2];
+                        m3d::Mat4 hm = fx::WorldFxMeshes::makeBasis(hp, camRight, camUp, forward, {0.26f, 0.26f, 0.26f});
+                        if (!drawRealItem(static_cast<uint32_t>(held), hm, hr, hg, hbCol, glow)) {
+                            drawFx(fx::WorldFxMeshes::makeBasis(hp, camRight, camUp, forward, {0.13f, 0.17f, 0.13f}),
+                                   hr, hg, hbCol, glow, held == game::ItemId::Flare);
+                        }
                     }
                 }
                 dkCmdBufBindDepthStencilState(cmd, &ds);
