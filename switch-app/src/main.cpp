@@ -1043,7 +1043,7 @@ bool initGraphics(App& app) {
         if (!app.dynCmd[i] || !app.dynCmdMem[i] || !app.uiVtxMem[i] || !app.instMem[i]) return false;
     }
 
-    dkMemBlockMakerDefaults(&mb, app.device, 3 * DK_UNIFORM_BUF_ALIGNMENT);
+    dkMemBlockMakerDefaults(&mb, app.device, alignUp(3 * DK_UNIFORM_BUF_ALIGNMENT, DK_MEMBLOCK_ALIGNMENT));
     mb.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_ZeroFillInit;
     app.uboMem = dkMemBlockCreate(&mb);
     if (!app.uboMem) return false;
