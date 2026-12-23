@@ -1,7 +1,9 @@
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include "audio.h"
+#include "collision.h"
 #include "gameplay.h"
 #include "quicksave.h"
 #include "spatial_grid.h"
@@ -204,6 +206,57 @@ int main() {
                         realWorld.luggage.size(), realWorld.campfires.size(),
                         realWorld.biomes.size(), realWorld.hazards.size());
         }
+    }
+    // 6. Scale-invariant flat 16x16 collision grid stress test (scale = 0.005 FBX mesh, 4,000 tris!)
+    {
+        // Build a 45x45 grid mesh = 4,050 triangles in centimeter coordinates [-200..+200] scaled by 0.005 -> [-1..+1] world meters!
+        constexpr int kN = 45;
+        std::vector<pksc::Vertex> verts;
+        std::vector<uint32_t> idxs;
+        verts.reserve((kN + 1) * (kN + 1));
+        for (int z = 0; z <= kN; ++z) {
+            for (int x = 0; x <= kN; ++x) {
+                float lx = -200.0f + (400.0f * x) / kN;
+                float lz = -200.0f + (400.0f * z) / kN;
+                verts.push_back({{lx, 0.0f, lz}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}});
+            }
+        }
+        for (int z = 0; z < kN; ++z) {
+            for (int x = 0; x < kN; ++x) {
+                uint32_t a = z * (kN + 1) + x;
+                uint32_t b = a + 1;
+                uint32_t c = a + (kN + 1);
+                uint32_t d = c + 1;
+                idxs.push_back(a); idxs.push_back(c); idxs.push_back(b);
+                idxs.push_back(b); idxs.push_back(c); idxs.push_back(d);
+            }
+        }
+        pksc::MeshDesc md{};
+        md.vtx_offset = 0; md.vtx_count = static_cast<uint32_t>(verts.size());
+        md.idx_offset = 0; md.idx_count = static_cast<uint32_t>(idxs.size());
+        md.aabb_min[0] = -200.0f; md.aabb_min[1] = -0.1f; md.aabb_min[2] = -200.0f;
+        md.aabb_max[0] =  200.0f; md.aabb_max[1] =  0.1f; md.aabb_max[2] =  200.0f;
+        std::vector<pksc::MeshDesc> meshes{md};
+        pksc::MatDesc mat{}; mat.flags = 0;
+        std::vector<pksc::MatDesc> mats{mat};
+        pksc::InstanceDesc inst{};
+        inst.mesh_id = 0; inst.mat_id = 0;
+        inst.world_mat[0] = 0.005f; inst.world_mat[5] = 0.005f; inst.world_mat[10] = 0.005f; inst.world_mat[15] = 1.0f;
+        inst.world_aabb_min[0] = -1.0f; inst.world_aabb_min[1] = -0.1f; inst.world_aabb_min[2] = -1.0f;
+        inst.world_aabb_max[0] =  1.0f; inst.world_aabb_max[1] =  0.1f; inst.world_aabb_max[2] =  1.0f;
+        std::vector<pksc::InstanceDesc> insts{inst};
+
+        col::SceneCollider collider;
+        collider.build(verts.data(), idxs.data(), &meshes, &mats, &insts);
+        auto t0 = std::chrono::steady_clock::now();
+        col::SphereResult res{};
+        for (int k = 0; k < 200; ++k) {
+            res = collider.resolvePlayer({0.1f, -0.05f, 0.1f}, 0.35f, 1.65f);
+        }
+        auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        assert(res.grounded && res.pos.y >= -0.01f);
+        assert(us < 50000); // 200 resolves on 4,050-tri 0.005x scaled mesh must finish well under 50ms!
+        std::printf("COLLISION SCALE-0.005 TEST OK: %.1f us/resolve (grounded=1)\n", us / 200.0);
     }
     return 0;
 }

@@ -277,6 +277,8 @@ struct App {
     std::string wallFinishMsg;
     float wallFinishTimer = 0.0f;
     float fireCrackleTimer = 0.0f;
+    float itemUseAnim = 0.0f;
+    bool inWater = false;
 
     AppState state = AppState::Pretitle;
     Overlay overlay = Overlay::None;
@@ -1401,8 +1403,10 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
                 app.audio.playSfx(audio::kSfxUiHover, 0.7f, 0.85f);
             }
         }
+        if (app.itemUseAnim > 0.0f) app.itemUseAnim = std::max(0.0f, app.itemUseAnim - dt * 3.2f);
         if (kDown & HidNpadButton_Y) {
             auto ur = app.survival.useActiveItem(p.climbing, p.feetPos, flatForward, p.climbNormal, p.stamina);
+            if (ur != game::SurvivalState::UseResult::None) app.itemUseAnim = 1.0f;
             switch (ur) {
                 case game::SurvivalState::UseResult::AteFood:
                     app.audio.playSfx(audio::kSfxEat, 0.85f);
@@ -1716,6 +1720,25 @@ void updateGameplay(App& app, float dt, u64 kDown, u64 kHeld, float lx, float ly
             setupPlayerForScene(app, app.scene.kind);
         }
     }
+
+    // Real Shore ocean water buoyancy & wading/swimming (now that kMatFlagWater is non-solid!)
+    app.inWater = false;
+    if (isLevel0 && !p.flyMode && p.feetPos.y < -0.95f) {
+        app.inWater = true;
+        constexpr float kWaterLevel = -1.25f;
+        if (p.feetPos.y < kWaterLevel) {
+            p.feetPos.y += (kWaterLevel - p.feetPos.y) * std::min(1.0f, dt * 6.0f);
+            if (p.vel.y < 0.0f) p.vel.y *= 0.5f;
+        }
+        p.vel.x *= std::max(0.0f, 1.0f - dt * 3.2f);
+        p.vel.z *= std::max(0.0f, 1.0f - dt * 3.2f);
+        // Gentle cold chill when swimming in ocean water
+        app.survival.cold = std::clamp(app.survival.cold + 0.008f * dt, 0.0f, 1.0f);
+        if (kDown & HidNpadButton_B) {
+            p.vel.y = 6.2f; // Splash hop out of water onto shore rocks
+            app.audio.playSfx(audio::kSfxJump, 0.65f, 0.88f);
+        }
+    }
 }
 
 void drawBlurPanel(App& app, float x, float y, float w, float h, float r, float g, float b, float a) {
@@ -1804,7 +1827,20 @@ void buildUI(App& app) {
     } else if (app.state == AppState::Playing) {
         const bool isLevel0 = (app.scene.kind == SceneKind::Level0);
 
-        // Hurt flash & pass-out fade overlays
+        // Status screen-edge tints (Cold frost, Poison haze, Caldera heat, Ocean underwater, Hurt flash, Pass-out)
+        if (isLevel0) {
+            auto drawEdgeTint = [&](float r, float g, float b, float a) {
+                if (a <= 0.01f) return;
+                u.drawRect(0, 0, 1280, 38, r, g, b, a);
+                u.drawRect(0, 682, 1280, 38, r, g, b, a);
+                u.drawRect(0, 38, 46, 644, r, g, b, a * 0.85f);
+                u.drawRect(1234, 38, 46, 644, r, g, b, a * 0.85f);
+            };
+            if (app.inWater) u.drawRect(0, 0, 1280, 720, 0.12f, 0.44f, 0.56f, 0.22f);
+            if (app.survival.cold > 0.12f) drawEdgeTint(0.55f, 0.85f, 1.00f, std::min(0.42f, (app.survival.cold - 0.12f) * 0.65f));
+            if (app.survival.poison > 0.08f) drawEdgeTint(0.52f, 0.18f, 0.78f, std::min(0.38f, (app.survival.poison - 0.08f) * 0.60f));
+            if (app.survival.heat > 0.12f) drawEdgeTint(0.98f, 0.36f, 0.10f, std::min(0.36f, (app.survival.heat - 0.12f) * 0.55f));
+        }
         if (isLevel0 && app.survival.hurtFlashTimer > 0.0f) {
             float ha = std::min(1.0f, app.survival.hurtFlashTimer / 0.45f) * 0.34f;
             u.drawRect(0, 0, 1280, 720, 0.85f, 0.12f, 0.10f, ha);
@@ -1843,7 +1879,14 @@ void buildUI(App& app) {
                 else if (app.survival.slots[app.survival.activeSlot] == game::ItemId::Marshmallow) prompt = "[A] ROAST MARSHMALLOW";
                 else prompt = "[A] WARM UP BY CAMPFIRE";
             } else if (isLevel0 && app.survival.nearLuggageIdx >= 0) {
-                prompt = "[A] OPEN LUGGAGE";
+                static const char* kLugNames[4] = {
+                    "[A] OPEN SMALL LUGGAGE",
+                    "[A] OPEN BIG LUGGAGE",
+                    "[A] OPEN ANCIENT LUGGAGE",
+                    "[A] OPEN MEDICAL LUGGAGE",
+                };
+                uint32_t lk = app.world.luggage[app.survival.nearLuggageIdx].kind;
+                prompt = kLugNames[lk < 4 ? lk : 0];
             } else if (isLevel0 && app.survival.nearPitonIdx >= 0 && app.player.climbing) {
                 prompt = "[A] REST ON PITON";
             } else if (isLevel0 && app.survival.nearSummit) {
@@ -2890,13 +2933,17 @@ void renderFrame(App& app, float dt) {
                     game::ItemId held = app.survival.slots[app.survival.activeSlot];
                     if (held != game::ItemId::None) {
                         const auto& def = game::getItemDef(held);
-                        m3d::Vec3 hp = camPos + forward * 0.58f + camRight * 0.28f + camUp * (-0.23f + hb);
+                        uint32_t sid = static_cast<uint32_t>(held);
+                        float swing = std::sin(app.itemUseAnim * 3.14159265f);
+                        m3d::Vec3 hp = camPos + forward * (0.58f - swing * 0.14f)
+                                              + camRight * (0.28f - swing * 0.16f)
+                                              + camUp * (-0.23f + hb + swing * 0.12f);
                         bool glow = (held == game::ItemId::Lantern && app.survival.lanternOn);
-                        float hr = glow ? 1.0f : def.color[0];
-                        float hg = glow ? 0.76f : def.color[1];
-                        float hbCol = glow ? 0.32f : def.color[2];
+                        float hr = glow ? 1.0f : (app.worldFx.itemsLoaded && app.worldFx.itemValid[sid] ? app.worldFx.itemDescs[sid].base_color[0] : def.color[0]);
+                        float hg = glow ? 0.76f : (app.worldFx.itemsLoaded && app.worldFx.itemValid[sid] ? app.worldFx.itemDescs[sid].base_color[1] : def.color[1]);
+                        float hbCol = glow ? 0.32f : (app.worldFx.itemsLoaded && app.worldFx.itemValid[sid] ? app.worldFx.itemDescs[sid].base_color[2] : def.color[2]);
                         m3d::Mat4 hm = fx::WorldFxMeshes::makeBasis(hp, camRight, camUp, forward, {0.26f, 0.26f, 0.26f});
-                        if (!drawRealItem(static_cast<uint32_t>(held), hm, hr, hg, hbCol, glow)) {
+                        if (!drawRealItem(sid, hm, hr, hg, hbCol, glow)) {
                             drawFx(fx::WorldFxMeshes::makeBasis(hp, camRight, camUp, forward, {0.13f, 0.17f, 0.13f}),
                                    hr, hg, hbCol, glow, held == game::ItemId::Flare);
                         }

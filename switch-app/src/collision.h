@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <cmath>
 #include <vector>
 #include <unordered_map>
@@ -25,19 +26,22 @@ struct SphereResult {
     m3d::Vec3 wallNormal{0.0f, 0.0f, 1.0f};
 };
 
-// Local-space 2D XZ triangle spatial hash for large meshes (>64 tris).
-// Keeps Airport & Level_0 collision at ~20-50 triangle checks/frame (<0.2ms, locked 60 FPS)
-// instead of scanning 100k+ terminal triangles every frame!
+// Scale-invariant flat 16x16 local-AABB XZ triangle CSR grid for large meshes (>64 tris).
+// Completely immune to centimeter/millimeter FBX mesh scales (e.g. 0.005x) and zero unordered_map hashing!
 struct MeshTriGrid {
-    static constexpr float kLocalCell = 4.0f;
+    static constexpr int32_t kDim = 16;
+    static constexpr int32_t kCells = kDim * kDim;
     bool built = false;
-    std::unordered_map<int64_t, std::vector<uint32_t>> cells;
+    float minX = 0.0f, minZ = 0.0f;
+    float invDx = 1.0f, invDz = 1.0f;
+    uint32_t offsets[kCells + 1] = {};
+    std::vector<uint32_t> triIds;
 
-    static int64_t key(int32_t x, int32_t z) {
-        return (static_cast<int64_t>(x) << 32) ^ static_cast<uint32_t>(z);
+    int32_t cellX(float x) const {
+        return std::clamp<int32_t>(static_cast<int32_t>(std::floor((x - minX) * invDx)), 0, kDim - 1);
     }
-    static int32_t cell(float v) {
-        return static_cast<int32_t>(std::floor(v / kLocalCell));
+    int32_t cellZ(float z) const {
+        return std::clamp<int32_t>(static_cast<int32_t>(std::floor((z - minZ) * invDz)), 0, kDim - 1);
     }
 };
 
@@ -124,30 +128,61 @@ struct SceneCollider {
         verts = v; indices = ix; meshes = ms; mats = mt; instances = insts;
         if (!v || !ix || !ms || !mt || !insts) return;
 
-        // Build per-mesh local triangle grids for all meshes with > 64 triangles
+        // Build scale-invariant flat 16x16 CSR local triangle grids for all meshes with > 64 triangles
         meshGrids.resize(ms->size());
+        uint32_t counts[MeshTriGrid::kCells];
+        uint32_t writePos[MeshTriGrid::kCells];
         for (size_t mi = 0; mi < ms->size(); ++mi) {
             const auto& mesh = (*ms)[mi];
             uint32_t tc = mesh.idx_count / 3;
             if (tc <= 64) continue;
+            float spanX = mesh.aabb_max[0] - mesh.aabb_min[0];
+            float spanZ = mesh.aabb_max[2] - mesh.aabb_min[2];
+            if (spanX < 1e-4f || spanZ < 1e-4f) continue;
+
             auto& mg = meshGrids[mi];
             mg.built = true;
-            mg.cells.reserve(tc / 8 + 16);
+            mg.minX = mesh.aabb_min[0];
+            mg.minZ = mesh.aabb_min[2];
+            mg.invDx = static_cast<float>(MeshTriGrid::kDim) / spanX;
+            mg.invDz = static_cast<float>(MeshTriGrid::kDim) / spanZ;
+            std::memset(counts, 0, sizeof(counts));
+
             uint32_t baseV = mesh.vtx_offset;
             uint32_t baseI = mesh.idx_offset;
             for (uint32_t t = 0; t < tc; ++t) {
                 const float* p0 = v[baseV + ix[baseI + t * 3 + 0]].pos;
                 const float* p1 = v[baseV + ix[baseI + t * 3 + 1]].pos;
                 const float* p2 = v[baseV + ix[baseI + t * 3 + 2]].pos;
-                int32_t x0 = MeshTriGrid::cell(std::min({p0[0], p1[0], p2[0]}));
-                int32_t x1 = MeshTriGrid::cell(std::max({p0[0], p1[0], p2[0]}));
-                int32_t z0 = MeshTriGrid::cell(std::min({p0[2], p1[2], p2[2]}));
-                int32_t z1 = MeshTriGrid::cell(std::max({p0[2], p1[2], p2[2]}));
-                if ((x1 - x0) > 16) { x0 = std::max(x0, -8); x1 = std::min(x1, 8); }
-                if ((z1 - z0) > 16) { z0 = std::max(z0, -8); z1 = std::min(z1, 8); }
+                int32_t x0 = mg.cellX(std::min({p0[0], p1[0], p2[0]}));
+                int32_t x1 = mg.cellX(std::max({p0[0], p1[0], p2[0]}));
+                int32_t z0 = mg.cellZ(std::min({p0[2], p1[2], p2[2]}));
+                int32_t z1 = mg.cellZ(std::max({p0[2], p1[2], p2[2]}));
                 for (int32_t cz = z0; cz <= z1; ++cz) {
                     for (int32_t cx = x0; cx <= x1; ++cx) {
-                        mg.cells[MeshTriGrid::key(cx, cz)].push_back(t);
+                        counts[cz * MeshTriGrid::kDim + cx]++;
+                    }
+                }
+            }
+            uint32_t total = 0;
+            for (int32_t c = 0; c < MeshTriGrid::kCells; ++c) {
+                mg.offsets[c] = total;
+                writePos[c] = total;
+                total += counts[c];
+            }
+            mg.offsets[MeshTriGrid::kCells] = total;
+            mg.triIds.resize(total);
+            for (uint32_t t = 0; t < tc; ++t) {
+                const float* p0 = v[baseV + ix[baseI + t * 3 + 0]].pos;
+                const float* p1 = v[baseV + ix[baseI + t * 3 + 1]].pos;
+                const float* p2 = v[baseV + ix[baseI + t * 3 + 2]].pos;
+                int32_t x0 = mg.cellX(std::min({p0[0], p1[0], p2[0]}));
+                int32_t x1 = mg.cellX(std::max({p0[0], p1[0], p2[0]}));
+                int32_t z0 = mg.cellZ(std::min({p0[2], p1[2], p2[2]}));
+                int32_t z1 = mg.cellZ(std::max({p0[2], p1[2], p2[2]}));
+                for (int32_t cz = z0; cz <= z1; ++cz) {
+                    for (int32_t cx = x0; cx <= x1; ++cx) {
+                        mg.triIds[writePos[cz * MeshTriGrid::kDim + cx]++] = t;
                     }
                 }
             }
@@ -160,7 +195,8 @@ struct SceneCollider {
         for (uint32_t i = 0; i < insts->size(); ++i) {
             const auto& inst = (*insts)[i];
             if (inst.mesh_id >= ms->size() || inst.mat_id >= mt->size()) continue;
-            if ((*mt)[inst.mat_id].flags & pksc::kMatFlagAlphaClip) continue;
+            // Skip non-solid foliage cards and ocean water planes from solid ground/wall collision
+            if ((*mt)[inst.mat_id].flags & (pksc::kMatFlagAlphaClip | pksc::kMatFlagWater)) continue;
 
             if (meshGrids[inst.mesh_id].built) {
                 instInvMats[i] = invertAffine(inst.world_mat);
@@ -229,13 +265,19 @@ struct SceneCollider {
                 }
             }
         }
-        int32_t cx0 = MeshTriGrid::cell(lx0), cx1 = MeshTriGrid::cell(lx1);
-        int32_t cz0 = MeshTriGrid::cell(lz0), cz1 = MeshTriGrid::cell(lz1);
+        int32_t cx0 = mg.cellX(lx0), cx1 = mg.cellX(lx1);
+        int32_t cz0 = mg.cellZ(lz0), cz1 = mg.cellZ(lz1);
+        if ((cx1 - cx0 + 1) * (cz1 - cz0 + 1) >= 48) {
+            uint32_t tc = mesh.idx_count / 3;
+            for (uint32_t t = 0; t < tc; ++t) fn(t);
+            return;
+        }
         for (int32_t cz = cz0; cz <= cz1; ++cz) {
+            int32_t row = cz * MeshTriGrid::kDim;
             for (int32_t cx = cx0; cx <= cx1; ++cx) {
-                auto it = mg.cells.find(MeshTriGrid::key(cx, cz));
-                if (it == mg.cells.end()) continue;
-                for (uint32_t t : it->second) fn(t);
+                uint32_t b = mg.offsets[row + cx];
+                uint32_t e = mg.offsets[row + cx + 1];
+                for (uint32_t k = b; k < e; ++k) fn(mg.triIds[k]);
             }
         }
     }
