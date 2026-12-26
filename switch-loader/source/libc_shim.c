@@ -817,10 +817,12 @@ int open_fake(const char *path, int flags, ...) {
     // /dev/urandom + /dev/random: Switch has no /dev node, but Mono/.NET (RNG
     // seeds, Guid.NewGuid, hashtable randomization) and asset crypto open these.
     // A failing open (-1) leaves those paths without entropy and can stall the
-    // scene/asset load. Materialize a buffer of real CSPRNG bytes (libnx
-    // randomGet) into a file and hand back a real fd so read() just works.
+    // scene/asset load. The descriptor belongs to a small file of random bytes;
+    // read_fake answers reads of it from libnx's generator. It used to read the
+    // file: after 64 KB (a few minutes) every read returned nothing, and the
+    // engine's thread-pool threads retried forever, one after the other.
     if (!strcmp(path, "/dev/urandom") || !strcmp(path, "/dev/random")) {
-      static char rbuf[65536];
+      char rbuf[4096];
       randomGet(rbuf, sizeof rbuf);
       char tf[256];
       snprintf(tf, sizeof tf, "%s/.synth_dev_random", bp_game_root());
@@ -2492,6 +2494,7 @@ long read_fake_unguarded(int fd, void *buf, size_t count) {
    * buffer. Loop until `count` is satisfied or we hit EOF/error so the metadata
    * is never silently truncated (a short read leaves System.Object et al.
    * unresolvable -> Class::Init(NULL)). */
+  if (fd >= 0 && fd < FD_INO_MAX && g_fd_ino[fd] && (g_fd_ino[fd] == path_ino("/dev/urandom") || g_fd_ino[fd] == path_ino("/dev/random"))) { randomGet(buf, count); return (long)count; }
   size_t total = 0;
   while (total < count) {
     long r = read(fd, (char *)buf + total, count - total);
@@ -2504,11 +2507,24 @@ long read_fake_unguarded(int fd, void *buf, size_t count) {
                 total < count ? "  *** SHORT READ ***" : "");
   return (long)total;
 }
+/* A caller that takes "end of file" for "try again" reads the card thousands of times a second: name it, once. */
+static void read_nothing(int fd, size_t count) {
+  static _Atomic int n[FD_INO_MAX];
+  if (fd < 0 || fd >= FD_INO_MAX || !count || n[fd]++ != 1000) return;
+  char at[600]; int len = 0;
+  uintptr_t *fp = __builtin_frame_address(0);
+  for (int i = 0; i < 12 && fp && !((uintptr_t)fp & 7) && fp[0] > (uintptr_t)fp && fp[0] - (uintptr_t)fp < (1u << 20); i++, fp = (uintptr_t *)fp[0]) {
+    so_module *m = so_find_module_by_addr((void *)fp[1]);
+    len += snprintf(at + len, sizeof at - len, " %s+0x%lx", m ? m->name : "?", (unsigned long)(m ? fp[1] - (uintptr_t)m->load_virtbase : fp[1]));
+  }
+  debugPrintf("[io] *** 1000 empty reads of fd %d (%zu bytes wanted, file %lx, thread %s):%s\n", fd, count, (unsigned long)g_fd_ino[fd], diag_name_for_handle(threadGetCurHandle()), at);
+}
 long read_fake(int fd, void *buf, size_t count) {
   if (!fdg_enter(fd)) return -1;
   const u64 t0 = armGetSystemTick();
   long r = read_fake_unguarded(fd, buf, count);
   if (!fakefd_is_fake(fd)) io_note("read", t0, r);
+  if (r == 0) read_nothing(fd, count);
   fdg_leave(fd);
   return r;
 }

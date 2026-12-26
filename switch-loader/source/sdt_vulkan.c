@@ -194,7 +194,7 @@ static VkResult VKAPI_CALL b_QueuePresentKHR(VkQueue queue, const VkPresentInfoK
  * a few hundred. The engine would save its VkPipelineCache at onPause, but the
  * port is suspended or closed without one. So the bridge does it: the engine's
  * cache is created from <root>/cache/pipelines.bin when it brings no data of
- * its own, and written back whenever it has grown (checked every 60 s from the
+ * its own, and written back whenever it has grown (checked every minute or five from the
  * present call, written on a thread of its own). The driver checks the file's
  * header itself and ignores a cache from another driver build. */
 #include <pthread.h>
@@ -256,7 +256,7 @@ static void *pc_write_main(void *arg) {
 static void pc_maybe_save(void) {
   if (!PC.cache || PC.writing) return;
   const u64 t = armGetSystemTick();
-  if (armTicksToNs(t - PC.checked) < 60000000000ull) return;
+  if (armTicksToNs(t - PC.checked) < (PC.saved < (8u << 20) ? 60 : 300) * 1000000000ull) return;   /* a big file is written less often */
   PC.checked = t;
   PC.writing = 1;
   pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 0x10000);

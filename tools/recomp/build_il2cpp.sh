@@ -41,7 +41,7 @@ csc -unsafe+ -out:stage/user/PeakNx.Platform.dll "${R[@]}" -r:stage/user/Unity.I
 dotnet build -v q --nologo "$T/platform/Patcher.csproj"
 dotnet patcher/bin/Patcher.dll stage/user stage/engine "$B" "$B/Facades"
 if [ "${PLAYTEST:-0}" = 1 ]; then
-  for f in Assembly-CSharp UnityEngine.UI Unity.InputSystem Unity.TextMeshPro PhotonUnityNetworking PhotonRealtime Zorro.Core.Runtime; do R+=("-r:stage/user/$f.dll"); done
+  for f in Assembly-CSharp UnityEngine.UI Unity.InputSystem Unity.TextMeshPro PhotonUnityNetworking PhotonRealtime Zorro.Core.Runtime Unity.RenderPipelines.Universal.Runtime Unity.RenderPipelines.Core.Runtime; do R+=("-r:stage/user/$f.dll"); done
   csc -out:stage/user/PlayTest.dll "${R[@]}" "$T/PlayTest.cs"
 fi
 

@@ -33,6 +33,7 @@ namespace PeakNx
             try { peaknx_pad(out _); }
             catch (Exception e) { Debug.Log("[peak-nx] no console pad: " + e.GetType().Name); return; }
             device = InputSystem.AddDevice<Gamepad>("ConsolePad");
+            QualitySettings.maxQueuedFrames = 1; // two or three waiting frames are half a second of input delay at low frame rates
             InputSystem.onBeforeUpdate += Feed;
             InputSystem.onDeviceCommand += Command;
             Debug.Log("[peak-nx] console pad connected");

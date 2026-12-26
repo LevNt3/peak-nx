@@ -1,5 +1,5 @@
 // Test-only driver: plays PEAK's real menus and a run with a virtual gamepad and saves screenshots.
-using System; using System.Collections; using System.IO; using System.Linq; using UnityEngine; using UnityEngine.InputSystem; using UnityEngine.InputSystem.LowLevel; using UnityEngine.Profiling; using UnityEngine.SceneManagement; using UnityEngine.UI;
+using System; using System.Collections; using System.IO; using System.Linq; using UnityEngine; using UnityEngine.InputSystem; using UnityEngine.InputSystem.LowLevel; using UnityEngine.Profiling; using UnityEngine.SceneManagement; using UnityEngine.UI; using Zorro.Core;
 public class PlayTest : MonoBehaviour {
   static string Out => Environment.GetEnvironmentVariable("PROBE_OUT") ?? Application.persistentDataPath;
   [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -25,6 +25,30 @@ public class PlayTest : MonoBehaviour {
     L("MEM objects: "+string.Join(", ",Resources.FindObjectsOfTypeAll<UnityEngine.Object>().GroupBy(o=>o.GetType().Name).OrderByDescending(g=>g.Count()).Take(30).Select(g=>g.Key+" "+g.Count()))); }
   static string Txt(Component b)=>string.Join("|",b.GetComponentsInChildren<TMPro.TMP_Text>().Select(t=>t.text));
   bool Click(string s){ foreach(var b in FindObjectsByType<Button>(FindObjectsSortMode.None)) if(b.interactable&&Txt(b).IndexOf(s,StringComparison.OrdinalIgnoreCase)>=0){ L("click '"+Txt(b)+"'"); b.onClick.Invoke(); return true; } return false; }
+  // TOUR=<level>: draws every loaded material in every part of a level, so the driver's pipeline cache has it afterwards.
+  static string Tour => Environment.GetEnvironmentVariable("TOUR");
+  readonly System.Collections.Generic.HashSet<string> seen=new();
+  IEnumerator Materials(string where){
+    var cam=Camera.main; if(!cam){ L("no camera in "+where); yield break; }
+    var cube=GameObject.CreatePrimitive(PrimitiveType.Cube); var mesh=cube.GetComponent<MeshFilter>().sharedMesh; Destroy(cube);
+    var fresh=Resources.FindObjectsOfTypeAll<Material>().Where(m=>m.shader&&!m.shader.name.StartsWith("Hidden/")&&!m.shader.name.StartsWith("UI/")&&!m.shader.name.StartsWith("TextMeshPro")
+      &&seen.Add(m.shader.name+"|"+string.Join(" ",m.shaderKeywords.OrderBy(k=>k))+"|"+m.renderQueue+"|"+m.enableInstancing)).ToList();
+    L($"{where}: {fresh.Count} new materials, {fresh.Select(m=>m.shader.name).Distinct().Count()} shaders"); var block=new MaterialPropertyBlock(); block.SetFloat("_PeakNxTour",1);
+    for(int from=0;from<fresh.Count;from+=20){ var made=new System.Collections.Generic.List<GameObject>();
+      for(int i=from;i<Math.Min(from+20,fresh.Count);i++) for(int k=0;k<2;k++){ int n=i-from; var g=new GameObject("tour"); g.AddComponent<MeshFilter>().sharedMesh=mesh; var q=g.AddComponent<MeshRenderer>(); q.sharedMaterial=fresh[i]; if(k==1) q.SetPropertyBlock(block);
+        g.transform.SetParent(cam.transform,false); g.transform.localPosition=new Vector3((n%5-2)*.5f+k*.2f,(n/5-1.5f)*.4f,2.5f); g.transform.localScale=Vector3.one*.15f; made.Add(g); }
+      for(int f=0;f<5;f++) yield return null; foreach(var g in made) Destroy(g); }
+  }
+  static void Quality(int q){ var h=SettingsHandler.Instance; var urp=(UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset)UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline; L("quality "+q);
+    urp.renderScale=q==2?1f:q==1?.4f:.2f; urp.upscalingFilter=q==2?UnityEngine.Rendering.Universal.UpscalingFilterSelection.Linear:UnityEngine.Rendering.Universal.UpscalingFilterSelection.STP;
+    urp.shadowDistance=q==0?0:q==1?75:200; urp.shadowCascadeCount=q==2?2:1; }
+  IEnumerator Look(){ for(int i=0;i<8;i++){ st.rightStick=new Vector2(.8f,i<4?.15f:-.15f); yield return new WaitForSecondsRealtime(.6f); st.rightStick=Vector2.zero; yield return new WaitForSecondsRealtime(.4f); } }
+  IEnumerator All(string where){ for(int q=0;q<3;q++){ Quality(q); seen.Clear(); yield return Materials(where+" q"+q); yield return Look(); } }
+  IEnumerator TourLevel(){
+    for(int s=0;s<6;s++){ L("segment "+(Segment)s); if(s>0) try{ MapHandler.JumpToSegment((Segment)s); }catch(Exception e){ L("jump: "+e.Message); }
+      yield return new WaitForSecondsRealtime(8); yield return All(((Segment)s).ToString()); }
+    L("TOUR DONE"); yield return new WaitForSecondsRealtime(65); L("DONE"); Application.Quit();   // the loader saves the pipelines once a minute
+  }
   IEnumerator Run(){
     yield return Until("Title",()=>SceneManager.GetActiveScene().name=="Title",60);
     yield return new WaitForSecondsRealtime(4); L("buttons: "+string.Join(" / ",FindObjectsByType<Button>(FindObjectsSortMode.None).Select(Txt))); yield return Shot("title");
@@ -36,9 +60,11 @@ public class PlayTest : MonoBehaviour {
     yield return Until("Airport",()=>SceneManager.GetActiveScene().name=="Airport"&&Character.localCharacter,90);
     yield return new WaitForSecondsRealtime(6); yield return Shot("airport"); Mem("airport");
     yield return Until("Loaded",()=>!LoadingScreenHandler.loading,180);
+    if(Tour!=null){ yield return All("airport"); var maps=SingletonAsset<MapBaker>.Instance; L("levels "+string.Join(" ",maps.BiomeIDs));
+      NextLevelService.debugLevelIndexOffset=int.Parse(Tour)-GameHandler.GetService<NextLevelService>().NextLevelIndexOrFallback; if(NextLevelService.debugLevelIndexOffset<0) NextLevelService.debugLevelIndexOffset+=maps.ScenePaths.Length; }
     FindAnyObjectByType<AirportCheckInKiosk>().StartGame(0);
     yield return Until("Level",()=>SceneManager.GetActiveScene().name.StartsWith("Level_")&&Character.localCharacter,180);
-    yield return new WaitForSecondsRealtime(12); yield return Shot("level_start"); Mem("level");
+    yield return new WaitForSecondsRealtime(12); yield return Shot("level_start"); Mem("level"); if(Tour!=null){ yield return TourLevel(); yield break; }
     yield return new WaitForSecondsRealtime(15); yield return Shot("level_awake");
     var p0=Character.localCharacter.Center;
     st.leftStick=new Vector2(0,1); yield return new WaitForSecondsRealtime(4); L($"walked {(Character.localCharacter.Center-p0).magnitude:F1}m"); yield return Shot("walk");
