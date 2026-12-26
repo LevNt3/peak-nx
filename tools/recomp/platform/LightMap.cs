@@ -17,7 +17,7 @@ namespace PeakNx
         const float FrameBudget = 0.03f;     // seconds of unpacking per frame; the loading screen is up
         static LightMap runner;
         static RenderTexture map;
-        static NativeArray<ushort> alpha;
+        static NativeArray<byte> alpha;
         static int w, h, d;
 
         // CompressableLightMap.Decompress, after it has destroyed the previous map.
@@ -34,20 +34,21 @@ namespace PeakNx
                 { dimension = TextureDimension.Tex3D, volumeDepth = z, useMipMap = false, sRGB = false })
                 { name = "LightVolumeBakeTexture", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
             map.Create();
-            alpha = new NativeArray<ushort>(x * y * z, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            alpha = new NativeArray<byte>(x * y * z, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
             for (int i = 0; i < z; i++)
             {
                 var p = a[i].GetPixels();
                 int at = i * x * y;
-                for (int j = 0; j < p.Length; j++) alpha[at + j] = Mathf.FloatToHalf(p[j].r);
+                for (int j = 0; j < p.Length; j++) alpha[at + j] = (byte)Mathf.Clamp(Mathf.RoundToInt(p[j].r * 255f), 0, 255);
+                Destroy(a[i]);
                 if (i % 64 == 63) GC.Collect();
             }
-            runner.StartCoroutine(runner.Fill(rgb, a, scalar));
+            runner.StartCoroutine(runner.Fill(rgb, scalar));
         }
 
-        IEnumerator Fill(Texture2D[] rgb, Texture2D[] a, float scalar)
+        IEnumerator Fill(Texture2D[] rgb, float scalar)
         {
-            float t = Time.realtimeSinceStartup, frame = t, worst = 0;
+            float t = Time.realtimeSinceStartup, frame = t;
             var target = map;
             var layer = new Texture2D(w, h, TextureFormat.RGBAHalf, false, true);
             for (int i = 0; i < d; i++)
@@ -57,15 +58,13 @@ namespace PeakNx
                 int at = i * w * h;
                 for (int j = 0; j < p.Length; j++)
                 {
-                    p[j].a = Mathf.HalfToFloat(alpha[at + j]);
-                    worst = Mathf.Max(worst, Mathf.Abs(p[j].a - Mathf.Round(p[j].a * 255) / 255));
+                    p[j].a = alpha[at + j] * (1f / 255f);
                     if (scale) { p[j].r *= scalar; p[j].g *= scalar; p[j].b *= scalar; }
                 }
                 layer.SetPixels(p);
                 layer.Apply(false);
                 Graphics.CopyTexture(layer, 0, 0, target, i, 0);
                 Destroy(rgb[i]);
-                Destroy(a[i]);
                 if (i % 32 == 31) { p = null; GC.Collect(); }
                 if (Time.realtimeSinceStartup - frame < FrameBudget) continue;
                 yield return null;
@@ -73,7 +72,7 @@ namespace PeakNx
             }
             Destroy(layer);
             GC.Collect();
-            Debug.Log($"[peak-nx] light map {w}x{h}x{d} ready after {Time.realtimeSinceStartup - t:F1}s, alpha error {worst}");
+            Debug.Log($"[peak-nx] light map {w}x{h}x{d} ready after {Time.realtimeSinceStartup - t:F1}s");
         }
 
         public static void Release()
@@ -93,7 +92,7 @@ namespace PeakNx
             if (own != null) return own.GetPixel(x, y, z);
             if (!alpha.IsCreated) return default;
             x = Mathf.Clamp(x, 0, w - 1); y = Mathf.Clamp(y, 0, h - 1); z = Mathf.Clamp(z, 0, d - 1);
-            return new Color(0, 0, 0, Mathf.HalfToFloat(alpha[x + w * (y + h * z)]));
+            return new Color(0, 0, 0, alpha[x + w * (y + h * z)] * (1f / 255f));
         }
     }
 }

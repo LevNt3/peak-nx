@@ -110,6 +110,31 @@ Edit("Assembly-CSharp.dll", mod =>
     Expect("scene loads", wait.Count, 2);
     foreach (var (m, i) in wait)
         m.Body.GetILProcessor().InsertAfter(i, Instruction.Create(OpCodes.Call, mod.ImportReference(platform.Module.GetType("PeakNx.LevelSwitch").Methods.Single(x => x.Name == "Clear"))));
+
+    // Keep Guidebook render textures sized for 720p with 32-bit depth (see Textures.cs).
+    var bookType = types.Single(t => t.FullName == "Guidebook");
+    var bookOnEnable = bookType.Methods.Single(m => m.Name == "OnEnable");
+    bookOnEnable.Body.SimplifyMacros();
+    var bil = bookOnEnable.Body.GetILProcessor();
+    var bookDims = bookOnEnable.Body.Instructions.Where(i => Calls(i, "UnityEngine.Texture", "set_width") || Calls(i, "UnityEngine.Texture", "set_height")).ToList();
+    Expect("Guidebook RT size writes", bookDims.Count, 8);
+    foreach (var i in bookDims) { i.OpCode = OpCodes.Pop; i.Operand = null; bil.InsertAfter(i, bil.Create(OpCodes.Pop)); }
+    var isSingle = bookOnEnable.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference { Name: "isSinglePage" }).ToList();
+    Expect("Guidebook isSinglePage check", isSingle.Count, 1);
+    var bookAnchor = isSingle[0].Previous; // ldarg.0 (simplified to ldarg) landed on by both branches of the RenderScale check
+    if (bookAnchor.OpCode != OpCodes.Ldarg && bookAnchor.OpCode != OpCodes.Ldarg_0) throw new Exception("Guidebook.OnEnable: expected ldarg.0 before isSinglePage");
+    var resizeBook = mod.ImportReference(platform.Module.GetType("PeakNx.Textures").Methods.Single(m => m.Name == "ResizeBook"));
+    FieldDefinition BF(string n) => bookType.Fields.Single(f => f.Name == n);
+    foreach (var ins in new[] {
+        bil.Create(OpCodes.Ldfld, BF("currentRenderTexture")),
+        bil.Create(OpCodes.Ldarg_0), bil.Create(OpCodes.Ldfld, BF("lastRenderTexture")),
+        bil.Create(OpCodes.Ldarg_0), bil.Create(OpCodes.Ldfld, BF("guidebookRenderTexture")),
+        bil.Create(OpCodes.Ldarg_0), bil.Create(OpCodes.Ldfld, BF("canvasScaler")),
+        bil.Create(OpCodes.Call, resizeBook),
+        bil.Create(OpCodes.Ldarg_0),
+    }.Reverse()) bil.InsertAfter(bookAnchor, ins);
+    bookOnEnable.Body.OptimizeMacros();
+
     if (tags < 15) throw new Exception($"CurrentPlayer.Tags: only {tags} uses found");
     Console.WriteLine($"  CurrentPlayer.Tags: {tags}");
     Expect("player name", name, 1); Expect("Steam screenshot", shot, 1); Expect("achievement checks", ach, 2);

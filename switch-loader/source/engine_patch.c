@@ -220,16 +220,206 @@ static void upload_cube(void *dev, uint32_t id, const uint8_t *src, size_t size,
   upload_cube_orig(dev, id, src, size, face_bytes, width, format, mips, flags);
 }
 
-/* ---- light map layers ----------------------------------------------------------------------- */
-/* A level's light map comes as two textures per layer (BC6H colour, BC4 alpha), 1152 of them. PeakNx.LightMap reads them
- * with the CPU and no shader ever does, so they get no copy in graphics memory: 108 MB just when a level needs the most.
- * Told by their formats and odd sizes, without mips; all other textures of PEAK in these formats have powers of two. */
+/* ---- 2D textures without mipmaps ------------------------------------------------------------ */
+/* PEAK's handheld profile sets globalTextureMipmapLimit=1, which skips the top mip of mipmapped textures, but UI icons,
+ * face parts, guidebook pages and posters ship with mips=1 and stay full size (~320 MB in a level). Halve non-readable
+ * RGBA8/RGB24 (>=300x300) and DXT5/BC3 (>=512x512) 2D textures on both the synchronous (UploadTexture2D) and threaded
+ * (CreateTexture2DThreaded) upload paths; UVs are normalised, while readable textures (flags & 2), single-channel font
+ * atlases, and small/thin LUTs (AreaTex 160x560) stay untouched. */
+static struct { uint32_t rgba, bc3; uint64_t saved; } g_tex2d;
+
+static int want_halve_2d(int dim, int w, int h, int mips, int fmt) {
+  if (dim != 2 || mips != 1) return 0;
+  if ((fmt == 3 || fmt == 4 || fmt == 7 || fmt == 8) && w >= 300 && h >= 300) return (fmt == 3 || fmt == 7) ? 3 : 4;
+  if ((fmt == 100 || fmt == 101) && w >= 512 && h >= 512) return 16;
+  return 0;
+}
+
+static void bc3_decode(const uint8_t blk[16], uint8_t px[16][4]) {
+  uint8_t a[8];
+  a[0] = blk[0]; a[1] = blk[1];
+  if (a[0] > a[1]) {
+    for (int i = 1; i <= 6; i++) a[i + 1] = (uint8_t)(((7 - i) * a[0] + i * a[1] + 3) / 7);
+  } else {
+    for (int i = 1; i <= 4; i++) a[i + 1] = (uint8_t)(((5 - i) * a[0] + i * a[1] + 2) / 5);
+    a[6] = 0; a[7] = 255;
+  }
+  uint64_t ai = 0; memcpy(&ai, blk + 2, 6);
+  for (int i = 0; i < 16; i++) px[i][3] = a[(ai >> (3 * i)) & 7];
+
+  const uint16_t c0 = (uint16_t)(blk[8] | (blk[9] << 8)), c1 = (uint16_t)(blk[10] | (blk[11] << 8));
+  uint8_t rgb[4][3] = {
+    { (uint8_t)(((c0 >> 11) << 3) | (c0 >> 13)), (uint8_t)((((c0 >> 5) & 63) << 2) | (((c0 >> 5) & 63) >> 4)), (uint8_t)(((c0 & 31) << 3) | ((c0 & 31) >> 2)) },
+    { (uint8_t)(((c1 >> 11) << 3) | (c1 >> 13)), (uint8_t)((((c1 >> 5) & 63) << 2) | (((c1 >> 5) & 63) >> 4)), (uint8_t)(((c1 & 31) << 3) | ((c1 & 31) >> 2)) },
+  };
+  /* unlike BC1, BC3 has four colours whichever of the two is larger */
+  for (int k = 0; k < 3; k++) { rgb[2][k] = (uint8_t)((2 * rgb[0][k] + rgb[1][k] + 1) / 3); rgb[3][k] = (uint8_t)((rgb[0][k] + 2 * rgb[1][k] + 1) / 3); }
+  uint32_t ci; memcpy(&ci, blk + 12, 4);
+  for (int i = 0; i < 16; i++) memcpy(px[i], rgb[(ci >> (2 * i)) & 3], 3);
+}
+
+static void bc3_encode(const uint8_t px[16][4], uint8_t out[16]) {
+  uint8_t min_a = 255, max_a = 0;
+  for (int i = 0; i < 16; i++) { if (px[i][3] < min_a) min_a = px[i][3]; if (px[i][3] > max_a) max_a = px[i][3]; }
+  out[0] = max_a; out[1] = min_a;
+  uint64_t ai = 0;
+  if (max_a > min_a) {
+    int pal[8] = { max_a, min_a };
+    for (int i = 1; i <= 6; i++) pal[i + 1] = ((7 - i) * max_a + i * min_a + 3) / 7;
+    for (int i = 0; i < 16; i++) {
+      int best = 0, bd = 1000;
+      for (int j = 0; j < 8; j++) { int d = (int)px[i][3] - pal[j]; if (d < 0) d = -d; if (d < bd) { bd = d; best = j; } }
+      ai |= (uint64_t)best << (3 * i);
+    }
+  }
+  memcpy(out + 2, &ai, 6);
+
+  uint8_t min_c[3] = { 255, 255, 255 }, max_c[3] = { 0, 0, 0 };
+  bool any_opaque = false;
+  for (int i = 0; i < 16; i++) if (px[i][3]) {
+    any_opaque = true;
+    for (int k = 0; k < 3; k++) { if (px[i][k] < min_c[k]) min_c[k] = px[i][k]; if (px[i][k] > max_c[k]) max_c[k] = px[i][k]; }
+  }
+  if (!any_opaque) for (int i = 0; i < 16; i++)
+    for (int k = 0; k < 3; k++) { if (px[i][k] < min_c[k]) min_c[k] = px[i][k]; if (px[i][k] > max_c[k]) max_c[k] = px[i][k]; }
+  int axis = 0;
+  for (int k = 1; k < 3; k++) if (max_c[k] - min_c[k] > max_c[axis] - min_c[axis]) axis = k;
+  int mid[3] = { (min_c[0] + max_c[0]) >> 1, (min_c[1] + max_c[1]) >> 1, (min_c[2] + max_c[2]) >> 1 };
+  for (int k = 0; k < 3; k++) { int ins = (max_c[k] - min_c[k]) >> 4; min_c[k] += ins; max_c[k] -= ins; }
+  for (int k = 0; k < 3; k++) if (k != axis) {
+    int cov = 0;
+    for (int i = 0; i < 16; i++) if (!any_opaque || px[i][3]) cov += ((int)px[i][axis] - mid[axis]) * ((int)px[i][k] - mid[k]);
+    if (cov < 0) { uint8_t t = min_c[k]; min_c[k] = max_c[k]; max_c[k] = t; }
+  }
+  uint16_t c0 = (uint16_t)(((max_c[0] >> 3) << 11) | ((max_c[1] >> 2) << 5) | (max_c[2] >> 3));
+  uint16_t c1 = (uint16_t)(((min_c[0] >> 3) << 11) | ((min_c[1] >> 2) << 5) | (min_c[2] >> 3));
+  if (c0 < c1) { uint16_t t = c0; c0 = c1; c1 = t; }
+  out[8] = (uint8_t)c0; out[9] = (uint8_t)(c0 >> 8);
+  out[10] = (uint8_t)c1; out[11] = (uint8_t)(c1 >> 8);
+  uint32_t ci = 0;
+  if (c0 > c1) {
+    int rgb[4][3] = {
+      { ((c0 >> 11) << 3) | (c0 >> 13), (((c0 >> 5) & 63) << 2) | (((c0 >> 5) & 63) >> 4), ((c0 & 31) << 3) | ((c0 & 31) >> 2) },
+      { ((c1 >> 11) << 3) | (c1 >> 13), (((c1 >> 5) & 63) << 2) | (((c1 >> 5) & 63) >> 4), ((c1 & 31) << 3) | ((c1 & 31) >> 2) },
+    };
+    for (int k = 0; k < 3; k++) { rgb[2][k] = (2 * rgb[0][k] + rgb[1][k] + 1) / 3; rgb[3][k] = (rgb[0][k] + 2 * rgb[1][k] + 1) / 3; }
+    for (int i = 0; i < 16; i++) {
+      int best = 0, bd = 1 << 30;
+      for (int j = 0; j < 4; j++) {
+        int dr = (int)px[i][0] - rgb[j][0], dg = (int)px[i][1] - rgb[j][1], db = (int)px[i][2] - rgb[j][2];
+        int d = dr * dr + dg * dg + db * db;
+        if (d < bd) { bd = d; best = j; }
+      }
+      ci |= (uint32_t)best << (2 * i);
+    }
+  }
+  memcpy(out + 12, &ci, 4);
+}
+
+static void avg_rgba(uint8_t dst[4], const uint8_t *a, const uint8_t *b, const uint8_t *c, const uint8_t *d) {
+  const unsigned w0 = a[3], w1 = b[3], w2 = c[3], w3 = d[3], ws = w0 + w1 + w2 + w3;
+  dst[3] = (uint8_t)((ws + 2) >> 2);
+  if (ws) for (int k = 0; k < 3; k++) dst[k] = (uint8_t)((a[k] * w0 + b[k] * w1 + c[k] * w2 + d[k] * w3 + (ws >> 1)) / ws);
+  else for (int k = 0; k < 3; k++) dst[k] = (uint8_t)((a[k] + b[k] + c[k] + d[k] + 2) >> 2);
+}
+
+static uint8_t *halve_2d(int dim, const uint8_t *src, size_t size, int w, int h, int fmt, int mips, int flags,
+                         int *nw_out, int *nh_out, size_t *nsz_out) {
+  const int kind = src && !(flags & 0x22) ? want_halve_2d(dim, w, h, mips, fmt) : 0;
+  if (kind == 3 || kind == 4) {
+    if (size != (size_t)w * h * kind) return NULL;
+    const int nw = w / 2, nh = h / 2;
+    const size_t nsz = (size_t)nw * nh * kind;
+    uint8_t *half = malloc(nsz);
+    if (!half) return NULL;
+    const size_t stride = (size_t)w * kind;
+    for (int y = 0; y < nh; y++) {
+      const uint8_t *r0 = src + (size_t)(2 * y) * stride, *r1 = r0 + stride;
+      uint8_t *dst = half + (size_t)y * nw * kind;
+      for (int x = 0; x < nw; x++, dst += kind, r0 += 2 * kind, r1 += 2 * kind) {
+        if (kind == 4) avg_rgba(dst, r0, r0 + 4, r1, r1 + 4);
+        else for (int k = 0; k < 3; k++) dst[k] = (uint8_t)((r0[k] + r0[k + 3] + r1[k] + r1[k + 3] + 2) >> 2);
+      }
+    }
+    __atomic_fetch_add(&g_tex2d.rgba, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_tex2d.saved, ((size_t)w * h - (size_t)nw * nh) * 4, __ATOMIC_RELAXED); /* RGB24 expands to RGBA8 on GPU */
+    *nw_out = nw; *nh_out = nh; *nsz_out = nsz;
+    return half;
+  }
+  if (kind == 16) {
+    const int bw = (w + 3) / 4, bh = (h + 3) / 4;
+    const int nw = (w / 2) & ~3, nh = (h / 2) & ~3;                   /* keep BC3 extents a multiple of 4 */
+    const int nbw = nw / 4, nbh = nh / 4;
+    if (nw < 4 || nh < 4 || 2 * nbw > bw || 2 * nbh > bh || size != (size_t)bw * bh * 16) return NULL;
+    const size_t nsz = (size_t)nbw * nbh * 16;
+    uint8_t *half = malloc(nsz);
+    if (!half) return NULL;
+    for (int by = 0; by < nbh; by++) {
+      for (int bx = 0; bx < nbw; bx++) {
+        uint8_t q[4][16][4], out_px[16][4];
+        bc3_decode(src + ((size_t)(2 * by) * bw + 2 * bx) * 16, q[0]);
+        bc3_decode(src + ((size_t)(2 * by) * bw + 2 * bx + 1) * 16, q[1]);
+        bc3_decode(src + ((size_t)(2 * by + 1) * bw + 2 * bx) * 16, q[2]);
+        bc3_decode(src + ((size_t)(2 * by + 1) * bw + 2 * bx + 1) * 16, q[3]);
+        for (int oy = 0; oy < 4; oy++) {
+          const int qy = (oy >> 1) * 2, sy = (oy & 1) * 2;
+          for (int ox = 0; ox < 4; ox++) {
+            const uint8_t (*b)[4] = q[qy + (ox >> 1)];
+            const int sx = (ox & 1) * 2;
+            avg_rgba(out_px[oy * 4 + ox], b[sy * 4 + sx], b[sy * 4 + sx + 1], b[(sy + 1) * 4 + sx], b[(sy + 1) * 4 + sx + 1]);
+          }
+        }
+        bc3_encode(out_px, half + ((size_t)by * nbw + bx) * 16);
+      }
+    }
+    __atomic_fetch_add(&g_tex2d.bc3, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_tex2d.saved, size - nsz, __ATOMIC_RELAXED);
+    *nw_out = nw; *nh_out = nh; *nsz_out = nsz;
+    return half;
+  }
+  return NULL;
+}
+
 typedef void Upload2D(void *, uint32_t id, int dimension, const uint8_t *src, size_t size, int w, int h, int format, int mips, int flags);
 static Upload2D *upload_2d_orig;
 static unsigned g_layers;
 static void upload_2d(void *dev, uint32_t id, int dimension, const uint8_t *src, size_t size, int w, int h, int format, int mips, int flags) {
+  /* A level's light map comes as two textures per layer (BC6H colour, BC4 alpha), 1152 of them. PeakNx.LightMap reads
+   * them with the CPU and no shader ever does, so they get no copy in graphics memory: 108 MB at peak. */
   if ((format == 102 || format == 106) && mips == 1 && ((w & (w - 1)) || (h & (h - 1)))) { g_layers++; return; }
+  int nw, nh; size_t nsz;
+  uint8_t *half = halve_2d(dimension, src, size, w, h, format, mips, flags, &nw, &nh, &nsz);
+  if (half) { upload_2d_orig(dev, id, dimension, half, nsz, nw, nh, format, 1, flags); free(half); return; }
   upload_2d_orig(dev, id, dimension, src, size, w, h, format, mips, flags);
+}
+
+/* Threaded uploads keep `src` alive until CopyToTextureMemory2DThreaded; stash our owned buffer in TextureCreateData+56
+ * (zeroed by CreateTexture2DThreaded and unused by the Vulkan path) and free it right after the staging copy. */
+typedef void *CreateThreaded2D(void *, uint32_t id, int dim, const uint8_t *src, size_t size, int w, int h, int fmt, int mips, int flags, const void *meta);
+typedef void CopyThreaded2D(void *, void *data, void *mem);
+typedef void IntegrateThreaded2D(void *, void *data);
+static CreateThreaded2D *create_threaded_2d_orig;
+static CopyThreaded2D *copy_threaded_2d_orig;
+static IntegrateThreaded2D *integrate_threaded_2d_orig;
+
+static void *create_threaded_2d(void *dev, uint32_t id, int dim, const uint8_t *src, size_t size, int w, int h, int fmt, int mips, int flags, const void *meta) {
+  int nw, nh; size_t nsz;
+  uint8_t *half = halve_2d(dim, src, size, w, h, fmt, mips, flags, &nw, &nh, &nsz);
+  if (half) {
+    void *data = create_threaded_2d_orig(dev, id, dim, half, nsz, nw, nh, fmt, 1, flags, meta);
+    if (data) *(void **)((char *)data + 56) = half;
+    else free(half);
+    return data;
+  }
+  return create_threaded_2d_orig(dev, id, dim, src, size, w, h, fmt, mips, flags, meta);
+}
+static void copy_threaded_2d(void *dev, void *data, void *mem) {
+  copy_threaded_2d_orig(dev, data, mem);
+  if (data) { void **slot = (void **)((char *)data + 56); if (*slot) { free(*slot); *slot = NULL; } }
+}
+static void integrate_threaded_2d(void *dev, void *data) {
+  if (data) { void **slot = (void **)((char *)data + 56); if (*slot) { free(*slot); *slot = NULL; } }
+  integrate_threaded_2d_orig(dev, data);
 }
 
 /* ---- levels --------------------------------------------------------------------------------- */
@@ -311,8 +501,9 @@ static bool has_file(void *pm, const void *name) {
 /* ---- all of it ------------------------------------------------------------------------------ */
 void engine_patch_report(void) {
   mutexLock(&g_shader_lock);
-  debugPrintf("[engine] shader variants: %u (%u shared), %lu MB kept in %lu MB, %u unpacked; %u level files known, %u light map layers kept off the GPU\n", g_shader.variants,
-              g_shader.shared, g_shader.bytes >> 20, g_shader.kept >> 20, g_shader.unpacked, g_scene_count, g_layers);
+  debugPrintf("[engine] shader variants: %u (%u shared), %lu MB kept in %lu MB, %u unpacked; %u level files known, %u light map layers kept off the GPU; 2D halved: %u rgba + %u bc3 (%lu MB saved)\n",
+              g_shader.variants, g_shader.shared, g_shader.bytes >> 20, g_shader.kept >> 20, g_shader.unpacked, g_scene_count, g_layers,
+              g_tex2d.rgba, g_tex2d.bc3, g_tex2d.saved >> 20);
   mutexUnlock(&g_shader_lock);
 }
 /* Check every word of the multiword jumps, relocated prologues and stub
@@ -328,6 +519,9 @@ void patch_engine(void) {
   check_site(0xa9bda4, 16, 0xe55d9c08u);
   check_site(0x12781ac, 16, 0xd5124a5au);
   check_site(0x1278540, 16, 0xecee5e52u);
+  check_site(0x1277c98, 16, 0x8a909dfeu);
+  check_site(0x127807c, 16, 0xdc623f7du);
+  check_site(0x1278158, 16, 0xa2c1e222u);
   check_site(0xc968b8, 768, 0x8bd2e3ceu);
 #if MEMPROF
   check_site(0x106c810, 16, 0xd3534499u);
@@ -354,6 +548,9 @@ void patch_engine(void) {
   patch_call(0x943ea4, 0x97db98, subprogram_dtor, "shader variants");
   patch_call(0x1271b64, 0x97db98, subprogram_dtor, "shader variants");
   upload_2d_orig = patch_function(0x12781ac, 0xd10303ff, upload_2d, "light map layers");
+  create_threaded_2d_orig = patch_function(0x1277c98, 0xa9ba7bfd, create_threaded_2d, "2d threaded create");
+  copy_threaded_2d_orig = patch_function(0x127807c, 0xd101c3ff, copy_threaded_2d, "2d threaded copy");
+  integrate_threaded_2d_orig = patch_function(0x1278158, 0xf81e0ffe, integrate_threaded_2d, "2d threaded integrate");
   upload_cube_orig = patch_function(0x1278540, 0xd102c3ff, upload_cube, "cubemaps");
   patch_call(0xc6efb8, 0xa79bcc, bundle_file, "level files");
   patch_call(0xc6f00c, 0xc6a528, compatible, "level files");

@@ -51,7 +51,7 @@ namespace PeakNx
             }
         }
 
-        public void InitializeAfterAssembliesLoaded() { }
+        public void InitializeAfterAssembliesLoaded() => Textures.Boot();
 
         public void InitializeAfterSceneLoad()
         {
