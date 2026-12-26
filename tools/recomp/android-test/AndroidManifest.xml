@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="peaknx.test" android:versionCode="1" android:versionName="3.2.0--logFile">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+  <uses-feature android:glEsVersion="0x00030000"/>
+  <application android:label="PEAK test" android:extractNativeLibs="true" android:debuggable="true" android:largeHeap="true" android:hasCode="true">
+    <meta-data android:name="unity.splash-mode" android:value="0"/>
+    <meta-data android:name="unity.launch-fullscreen" android:value="true"/>
+    <meta-data android:name="unity.render-outside-safearea" android:value="true"/>
+    <activity android:name="com.unity3d.player.UnityPlayerActivity" android:exported="true" android:launchMode="singleTask"
+        android:screenOrientation="landscape" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" android:hardwareAccelerated="false"
+        android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+      <meta-data android:name="unityplayer.UnityActivity" android:value="true"/>
+    </activity>
+  </application>
+</manifest>

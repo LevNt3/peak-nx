@@ -1,0 +1,394 @@
+/* sdt_vulkan.c -- "libvulkan.so" for the engine: the statically linked NVK.
+ *
+ * The Android player dlopen()s libvulkan.so and dlsym()s its entry points, so
+ * this answers dlsym by name and turns the Android window-system calls into
+ * Horizon's:
+ *
+ *   VK_KHR_android_surface            is reported, and becomes VK_NN_vi_surface
+ *   vkCreateAndroidSurfaceKHR(window) becomes vkCreateViSurfaceNN(the NWindow)
+ *
+ * Everything else is the driver's own entry point, straight through.
+ * MIT.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <string.h>
+#include <switch.h>
+#include <vulkan/vulkan.h>
+
+#include "sdt_port.h"
+#include "so_util.h"
+#include "util.h"
+
+#define ANDROID_SURFACE "VK_KHR_android_surface"
+
+static VkInstance g_instance;
+
+static struct { VkDevice dev; } V;
+
+static const char *ver(uint32_t v, char *b) {
+  snprintf(b, 24, "%u.%u.%u", VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v));
+  return b;
+}
+
+/* The driver's own answer plus the Android surface extension. */
+static VkResult VKAPI_CALL b_EnumerateInstanceExtensionProperties(const char *layer, uint32_t *count,
+                                                                  VkExtensionProperties *props) {
+  uint32_t n = 0;
+  VkResult r = vkEnumerateInstanceExtensionProperties(layer, &n, NULL);
+  if (r != VK_SUCCESS || layer) return vkEnumerateInstanceExtensionProperties(layer, count, props);
+  if (!props) { *count = n + 1; return VK_SUCCESS; }
+  VkExtensionProperties *all = calloc(n + 1, sizeof *all);
+  if (!all) return VK_ERROR_OUT_OF_HOST_MEMORY;
+  vkEnumerateInstanceExtensionProperties(NULL, &n, all);
+  strcpy(all[n].extensionName, ANDROID_SURFACE);
+  all[n].specVersion = 6;
+  n++;
+  const uint32_t give = *count < n ? *count : n;
+  memcpy(props, all, give * sizeof *all);
+  free(all);
+  *count = give;
+  return give < n ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+static void log_device(VkInstance inst) {
+  uint32_t n = 1; VkPhysicalDevice pd = VK_NULL_HANDLE;
+  if (vkEnumeratePhysicalDevices(inst, &n, &pd) < 0 || !n) { debugPrintf("[vk] no physical device\n"); return; }
+  VkPhysicalDeviceProperties p; vkGetPhysicalDeviceProperties(pd, &p);
+  VkPhysicalDeviceFeatures f; vkGetPhysicalDeviceFeatures(pd, &f);
+  char b[24];
+  debugPrintf("[vk] device '%s' api %s vendor %04x; ASTC %d ETC2 %d BC %d; robustBufferAccess %d; "
+              "maxImageDimension2D %u; anisotropy %d (max %.0f)\n",
+              p.deviceName, ver(p.apiVersion, b), p.vendorID, f.textureCompressionASTC_LDR,
+              f.textureCompressionETC2, f.textureCompressionBC, f.robustBufferAccess,
+              p.limits.maxImageDimension2D, f.samplerAnisotropy, p.limits.maxSamplerAnisotropy);
+  VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(pd, &mp);
+  for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
+    debugPrintf("[vk]   heap %u: %llu MB\n", i, (unsigned long long)(mp.memoryHeaps[i].size >> 20));
+}
+
+static VkResult VKAPI_CALL b_CreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *alloc,
+                                            VkInstance *out) {
+  VkInstanceCreateInfo c = *ci;
+  const char **ext = calloc(c.enabledExtensionCount + 1, sizeof *ext);
+  uint32_t n = 0;
+  char b[24];
+  debugPrintf("[vk] vkCreateInstance: app '%s' engine '%s' api %s, %u layers, %u extensions\n",
+              ci->pApplicationInfo && ci->pApplicationInfo->pApplicationName ? ci->pApplicationInfo->pApplicationName : "?",
+              ci->pApplicationInfo && ci->pApplicationInfo->pEngineName ? ci->pApplicationInfo->pEngineName : "?",
+              ci->pApplicationInfo ? ver(ci->pApplicationInfo->apiVersion, b) : "?", ci->enabledLayerCount,
+              ci->enabledExtensionCount);
+  for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
+    const char *e = ci->ppEnabledExtensionNames[i];
+    debugPrintf("[vk]   instance extension %s\n", e);
+    ext[n++] = strcmp(e, ANDROID_SURFACE) ? e : VK_NN_VI_SURFACE_EXTENSION_NAME;
+  }
+  for (uint32_t i = 0; i < ci->enabledLayerCount; i++)
+    debugPrintf("[vk]   layer %s (not available here, dropped)\n", ci->ppEnabledLayerNames[i]);
+  c.enabledLayerCount = 0; c.ppEnabledLayerNames = NULL;
+  c.enabledExtensionCount = n; c.ppEnabledExtensionNames = ext;
+  VkResult r = vkCreateInstance(&c, alloc, out);
+  free(ext);
+  debugPrintf("[vk] vkCreateInstance -> %d\n", r);
+  if (r == VK_SUCCESS) { g_instance = *out; log_device(*out); }
+  return r;
+}
+
+/* VkAndroidSurfaceCreateInfoKHR: sType, pNext, flags, ANativeWindow *window.
+ * The window is the engine's fake one; there is one real window. */
+static VkResult VKAPI_CALL b_CreateAndroidSurfaceKHR(VkInstance inst, const void *info,
+                                                     const VkAllocationCallbacks *alloc, VkSurfaceKHR *out) {
+  (void)info;
+  VkViSurfaceCreateInfoNN sci = { VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN, NULL, 0, nwindowGetDefault() };
+  PFN_vkCreateViSurfaceNN create = (PFN_vkCreateViSurfaceNN)vkGetInstanceProcAddr(inst, "vkCreateViSurfaceNN");
+  VkResult r = create ? create(inst, &sci, alloc, out) : VK_ERROR_EXTENSION_NOT_PRESENT;
+  u32 w = 0, h = 0; nwindowGetDimensions(nwindowGetDefault(), &w, &h);
+  debugPrintf("[vk] surface on the %ux%u window -> %d\n", w, h, r);
+  return r;
+}
+
+static VkResult VKAPI_CALL b_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
+                                          const VkAllocationCallbacks *alloc, VkDevice *out) {
+  for (uint32_t i = 0; i < ci->enabledExtensionCount; i++)
+    debugPrintf("[vk]   device extension %s\n", ci->ppEnabledExtensionNames[i]);
+  VkResult r = vkCreateDevice(pd, ci, alloc, out);
+  if (r == VK_SUCCESS) V.dev = *out;
+  debugPrintf("[vk] vkCreateDevice (%u extensions) -> %d\n", ci->enabledExtensionCount, r);
+  return r;
+}
+
+/* The window system offers its two 8-bit formats as UNORM only. The game
+ * renders in linear colour and wants the sRGB twin, so the twins are listed
+ * too, and a swapchain asked for in one is created UNORM with a mutable format:
+ * the engine's image views, which carry the sRGB format, then do the encoding. */
+static VkFormat srgb_of(VkFormat f) {
+  return f == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_R8G8B8A8_SRGB :
+         f == VK_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_UNDEFINED;
+}
+static VkFormat unorm_of(VkFormat f) {
+  return f == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM :
+         f == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_UNDEFINED;
+}
+static VkResult VKAPI_CALL b_GetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice pd, VkSurfaceKHR surf, uint32_t *count,
+                                                                VkSurfaceFormatKHR *out) {
+  VkSurfaceFormatKHR real[16], all[32]; uint32_t n = 16, m = 0;
+  VkResult r = vkGetPhysicalDeviceSurfaceFormatsKHR(pd, surf, &n, real);
+  if (r < 0) return r;
+  for (uint32_t i = 0; i < n; i++) all[m++] = real[i];
+  for (uint32_t i = 0; i < n; i++) {
+    const VkFormat s = srgb_of(real[i].format);
+    int have = 0;
+    for (uint32_t k = 0; k < n; k++) have |= real[k].format == s;
+    if (s != VK_FORMAT_UNDEFINED && !have) { all[m] = real[i]; all[m++].format = s; }
+  }
+  if (!out) { *count = m; return VK_SUCCESS; }
+  const uint32_t give = *count < m ? *count : m;
+  memcpy(out, all, give * sizeof *all);
+  *count = give;
+  return give < m ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL b_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreateInfoKHR *ci,
+                                                const VkAllocationCallbacks *alloc, VkSwapchainKHR *out) {
+  PFN_vkCreateSwapchainKHR real = (PFN_vkCreateSwapchainKHR)vkGetDeviceProcAddr(dev, "vkCreateSwapchainKHR");
+  VkSwapchainCreateInfoKHR c = *ci;
+  VkFormat list[2];
+  VkImageFormatListCreateInfo fl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, ci->pNext, 2, list };
+  const VkFormat un = unorm_of(ci->imageFormat);
+  if (un != VK_FORMAT_UNDEFINED) {
+    list[0] = un; list[1] = ci->imageFormat;
+    c.imageFormat = un;
+    c.flags |= VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
+    c.pNext = &fl;
+  }
+  /* IMMEDIATE tears. FIFO waits for the screen's refresh instead. PEAK_VSYNC=0 in env.txt
+   * keeps what the game asked for. */
+  { const char *e = getenv("PEAK_VSYNC");
+    if (!(e && !strcmp(e, "0")) && c.presentMode != VK_PRESENT_MODE_FIFO_KHR) {
+      debugPrintf("[vk] present mode %d -> FIFO (vsync)\n", c.presentMode);
+      c.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    } }
+  VkResult r = real ? real(dev, &c, alloc, out) : VK_ERROR_EXTENSION_NOT_PRESENT;
+  debugPrintf("[vk] swapchain %ux%u format %d%s colorspace %d images>=%u present mode %d transform %x usage %x -> %d\n",
+              ci->imageExtent.width, ci->imageExtent.height, ci->imageFormat,
+              un != VK_FORMAT_UNDEFINED ? " (created UNORM, mutable)" : "", ci->imageColorSpace,
+              ci->minImageCount, ci->presentMode, ci->preTransform, ci->imageUsage, r);
+  return r;
+}
+
+static void pc_maybe_save(void);
+static VkResult VKAPI_CALL b_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pi) {
+  PFN_vkQueuePresentKHR real = (PFN_vkQueuePresentKHR)vkGetDeviceProcAddr(V.dev, "vkQueuePresentKHR");
+  pc_maybe_save();
+  return real ? real(queue, pi) : VK_ERROR_EXTENSION_NOT_PRESENT;
+}
+
+/* ---- the pipeline cache, kept across runs -----------------------------------
+ * Compiling a pipeline costs up to ~100 ms on this console, and the game makes
+ * a few hundred. The engine would save its VkPipelineCache at onPause, but the
+ * port is suspended or closed without one. So the bridge does it: the engine's
+ * cache is created from <root>/cache/pipelines.bin when it brings no data of
+ * its own, and written back whenever it has grown (checked every 20 s from the
+ * present call, written on a thread of its own). The driver checks the file's
+ * header itself and ignores a cache from another driver build. */
+#include <pthread.h>
+#include "bp_root.h"
+static struct { VkPipelineCache cache; size_t saved; u64 checked; volatile int writing; void *buf; size_t len; } PC;
+
+static void pc_path(char *out, size_t n, const char *leaf) { snprintf(out, n, "%s/cache/%s", bp_game_root(), leaf); }
+
+static VkResult VKAPI_CALL b_CreatePipelineCache(VkDevice dev, const VkPipelineCacheCreateInfo *ci,
+                                                 const VkAllocationCallbacks *alloc, VkPipelineCache *out) {
+  VkPipelineCacheCreateInfo c = *ci;
+  void *data = NULL; long len = 0;
+  if (!PC.cache && ci->initialDataSize == 0) {
+    char p[700]; pc_path(p, sizeof p, "pipelines.bin");
+    FILE *f = fopen(p, "rb");
+    if (f) {
+      fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET);
+      data = len > 0 && len < (64l << 20) ? malloc((size_t)len) : NULL;
+      if (data && fread(data, 1, (size_t)len, f) == (size_t)len) { c.initialDataSize = (size_t)len; c.pInitialData = data; }
+      fclose(f);
+    }
+  }
+  VkResult r = vkCreatePipelineCache(dev, &c, alloc, out);
+  if (r != VK_SUCCESS && c.pInitialData != ci->pInitialData) r = vkCreatePipelineCache(dev, ci, alloc, out);
+  if (r == VK_SUCCESS && !PC.cache) {
+    PC.cache = *out; PC.checked = armGetSystemTick();
+    size_t now = 0; vkGetPipelineCacheData(dev, *out, &now, NULL);
+    PC.saved = now;
+    debugPrintf("[vk] pipeline cache: %ld KB read from the card, %zu KB taken by the driver\n", len >> 10, now >> 10);
+  }
+  free(data);
+  return r;
+}
+
+static void *pc_write_main(void *arg) {
+  (void)arg;
+  char tmp[700], dst[700], dir[700];
+  pc_path(dir, sizeof dir, ""); dir[strlen(dir) - 1] = 0; mkdir(dir, 0777);
+  pc_path(tmp, sizeof tmp, "pipelines.tmp"); pc_path(dst, sizeof dst, "pipelines.bin");
+  FILE *f = fopen(tmp, "wb");
+  int ok = 0;
+  if (f) { ok = fwrite(PC.buf, 1, PC.len, f) == PC.len; fclose(f); }
+  if (ok) { remove(dst); ok = rename(tmp, dst) == 0; }
+  debugPrintf("[vk] pipeline cache: %zu KB written%s\n", PC.len >> 10, ok ? "" : "  FAILED");
+  free(PC.buf); PC.buf = NULL;
+  PC.writing = 0;
+  return NULL;
+}
+
+/* render thread, from the present call */
+static void pc_maybe_save(void) {
+  if (!PC.cache || PC.writing) return;
+  const u64 t = armGetSystemTick();
+  if (armTicksToNs(t - PC.checked) < 20000000000ull) return;
+  PC.checked = t;
+  size_t len = 0;
+  if (vkGetPipelineCacheData(V.dev, PC.cache, &len, NULL) != VK_SUCCESS || len <= PC.saved + 4096) return;
+  void *buf = malloc(len);
+  if (!buf) return;
+  if (vkGetPipelineCacheData(V.dev, PC.cache, &len, buf) < 0) { free(buf); return; }
+  PC.buf = buf; PC.len = len; PC.saved = len; PC.writing = 1;
+  pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 0x10000);
+  if (pthread_create(&th, &at, pc_write_main, NULL) != 0) { free(buf); PC.buf = NULL; PC.writing = 0; }
+  else pthread_detach(th);
+}
+
+static PFN_vkVoidFunction VKAPI_CALL b_GetInstanceProcAddr(VkInstance inst, const char *name);
+static PFN_vkVoidFunction VKAPI_CALL b_GetDeviceProcAddr(VkDevice dev, const char *name);
+
+static const struct { const char *name; void *fn; } g_over[] = {
+  { "vkEnumerateInstanceExtensionProperties", b_EnumerateInstanceExtensionProperties },
+  { "vkCreateInstance",                       b_CreateInstance },
+  { "vkCreateAndroidSurfaceKHR",              b_CreateAndroidSurfaceKHR },
+  { "vkCreateDevice",                         b_CreateDevice },
+  { "vkCreateSwapchainKHR",                   b_CreateSwapchainKHR },
+  { "vkGetPhysicalDeviceSurfaceFormatsKHR",   b_GetPhysicalDeviceSurfaceFormatsKHR },
+  { "vkQueuePresentKHR",                      b_QueuePresentKHR },
+  { "vkCreatePipelineCache",                  b_CreatePipelineCache },
+  { "vkGetInstanceProcAddr",                  b_GetInstanceProcAddr },
+  { "vkGetDeviceProcAddr",                    b_GetDeviceProcAddr },
+};
+#if VKMEM
+/* VKMEM=1: what the graphics memory is made of. Live images, buffers and allocations, largest groups first. */
+typedef struct { uint64_t h, size; uint32_t w, ht, d, mips, layers, fmt, usage, kind; } VkObj;
+static VkObj g_vo[65536]; static Mutex g_vol; static uint64_t g_vtot[3], g_next_dump = 200ull << 20;
+static void vo_add(VkObj o) { mutexLock(&g_vol); uint32_t i = (uint32_t)((o.h >> 4) * 2654435761u) & 65535; for (int n = 0; n < 65536 && g_vo[i].h > 1; n++) i = (i + 1) & 65535; g_vo[i] = o; g_vtot[o.kind] += o.size; mutexUnlock(&g_vol); }
+static void vo_del(uint64_t h, uint32_t kind) { if (!h) return; mutexLock(&g_vol); uint32_t i = (uint32_t)((h >> 4) * 2654435761u) & 65535; for (int n = 0; n < 65536 && g_vo[i].h; n++, i = (i + 1) & 65535) if (g_vo[i].h == h && g_vo[i].kind == kind) { g_vtot[kind] -= g_vo[i].size; g_vo[i].h = 1; break; } mutexUnlock(&g_vol); }
+void vkmem_dump(const char *why) {
+  static VkObj g[4096]; static uint32_t cnt[4096]; int n = 0;
+  mutexLock(&g_vol);
+  debugPrintf("[oc] VKMEM %s: allocations %lu MB, images %lu MB, buffers %lu MB\n", why, g_vtot[2] >> 20, g_vtot[0] >> 20, g_vtot[1] >> 20);
+  for (int i = 0; i < 65536; i++) { VkObj *o = &g_vo[i]; if (o->h <= 1) continue; int k; for (k = 0; k < n; k++) { VkObj *q = &g[k]; if (q->kind == o->kind && q->w == o->w && q->ht == o->ht && q->d == o->d && q->mips == o->mips && q->layers == o->layers && q->fmt == o->fmt && q->usage == o->usage) break; }
+    if (k == n) { if (n == 4096) continue; g[n] = *o; g[n].size = 0; cnt[n++] = 0; } g[k].size += o->size; cnt[k]++; }
+  mutexUnlock(&g_vol);
+  for (int t = 0; t < 45; t++) { int b = -1; for (int k = 0; k < n; k++) if (cnt[k] && (b < 0 || g[k].size > g[b].size)) b = k; if (b < 0) break;
+    debugPrintf("[oc]   %s %4lu MB = %u x (%u x %u x %u, mips %u, layers %u, format %u, usage %x)\n", g[b].kind == 0 ? "image " : g[b].kind == 1 ? "buffer" : "alloc ", g[b].size >> 20, cnt[b], g[b].w, g[b].ht, g[b].d, g[b].mips, g[b].layers, g[b].fmt, g[b].usage); cnt[b] = 0; }
+}
+static VkResult VKAPI_CALL m_ci(VkDevice d, const VkImageCreateInfo *c, const VkAllocationCallbacks *a, VkImage *o) { VkResult r = vkCreateImage(d, c, a, o); if (!r) { VkMemoryRequirements q; vkGetImageMemoryRequirements(d, *o, &q); vo_add((VkObj){ (uint64_t)*o, q.size, c->extent.width, c->extent.height, c->extent.depth, c->mipLevels, c->arrayLayers, c->format, c->usage, 0 }); } return r; }
+static void VKAPI_CALL m_di(VkDevice d, VkImage i, const VkAllocationCallbacks *a) { vo_del((uint64_t)i, 0); vkDestroyImage(d, i, a); }
+extern so_module unity_mod;
+static VkResult VKAPI_CALL m_cb(VkDevice d, const VkBufferCreateInfo *c, const VkAllocationCallbacks *a, VkBuffer *o) {
+  VkResult r = vkCreateBuffer(d, c, a, o); if (!r) vo_add((VkObj){ (uint64_t)*o, c->size, 0, 0, 0, 0, 0, c->size > (1u << 20) ? (uint32_t)(c->size >> 20) : 0, c->usage, 1 }); return r; }
+static void VKAPI_CALL m_db(VkDevice d, VkBuffer i, const VkAllocationCallbacks *a) { vo_del((uint64_t)i, 1); vkDestroyBuffer(d, i, a); }
+static VkResult VKAPI_CALL m_am(VkDevice d, const VkMemoryAllocateInfo *c, const VkAllocationCallbacks *a, VkDeviceMemory *o) { VkResult r = vkAllocateMemory(d, c, a, o); if (!r) { vo_add((VkObj){ (uint64_t)*o, c->allocationSize, (uint32_t)(c->allocationSize >> 10), 0, 0, 0, 0, 0, c->memoryTypeIndex, 2 }); if (g_vtot[2] > g_next_dump) { g_next_dump = g_vtot[2] + (50ull << 20); vkmem_dump("growing"); } } return r; }
+static void VKAPI_CALL m_fm(VkDevice d, VkDeviceMemory i, const VkAllocationCallbacks *a) { vo_del((uint64_t)i, 2); vkFreeMemory(d, i, a); }
+#endif
+/* config.txt skip_draws=1, for emulators that cannot run this driver's shaders: everything but the drawing */
+extern int bp_skip_draws;
+static void VKAPI_CALL no_draw(void) { }
+static void *override_of(const char *name) {
+#if VKMEM
+  if (!strcmp(name, "vkCreateImage")) return m_ci;
+  if (!strcmp(name, "vkDestroyImage")) return m_di;
+  if (!strcmp(name, "vkCreateBuffer")) return m_cb;
+  if (!strcmp(name, "vkDestroyBuffer")) return m_db;
+  if (!strcmp(name, "vkAllocateMemory")) return m_am;
+  if (!strcmp(name, "vkFreeMemory")) return m_fm;
+#endif
+  if (bp_skip_draws && (!strncmp(name, "vkCmdDraw", 9) || !strncmp(name, "vkCmdDispatch", 13) || !strcmp(name, "vkCmdCopyBuffer"))) return no_draw;
+  for (size_t i = 0; i < sizeof g_over / sizeof g_over[0]; i++)
+    if (!strcmp(name, g_over[i].name)) return g_over[i].fn;
+  return NULL;
+}
+
+static PFN_vkVoidFunction VKAPI_CALL b_GetInstanceProcAddr(VkInstance inst, const char *name) {
+  void *o = override_of(name);
+  if (o) return (PFN_vkVoidFunction)o;
+  PFN_vkVoidFunction p = vkGetInstanceProcAddr(inst, name);
+  if (!p && inst) debugPrintf("[vk] vkGetInstanceProcAddr(%s) -> NULL\n", name);
+  return p;
+}
+static PFN_vkVoidFunction VKAPI_CALL b_GetDeviceProcAddr(VkDevice dev, const char *name) {
+  void *o = override_of(name);
+  if (o) return (PFN_vkVoidFunction)o;
+  PFN_vkVoidFunction p = vkGetDeviceProcAddr(dev, name);
+  if (!p) debugPrintf("[vk] vkGetDeviceProcAddr(%s) -> NULL\n", name);
+  return p;
+}
+
+void *sdt_vk_dlsym(const char *name) {
+  if (!name || name[0] != 'v' || name[1] != 'k') return NULL;
+  void *o = override_of(name);
+  if (o) return o;
+  /* the table is sorted (generated from a sorted list) */
+  size_t lo = 0, hi = sdt_vk_table_n;
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    const int c = strcmp(name, sdt_vk_table[mid].name);
+    if (!c) return sdt_vk_table[mid].fn;
+    if (c < 0) hi = mid; else lo = mid + 1;
+  }
+  static int told;
+  if (told < 40) { told++; debugPrintf("[vk] dlsym(%s): the driver has no such entry point\n", name); }
+  return NULL;
+}
+
+/* ---- the driver's "how much memory is free" ---------------------------------
+ * Mesa's Horizon os_get_available_system_memory() calls mallinfo(), which walks
+ * every bin of the heap with the heap lock held. The engine asks for the memory
+ * budget (VK_EXT_memory_budget) many times a frame, so on the console the render
+ * thread spent a quarter of its time in that walk and the main thread a fifth
+ * of its time waiting for the lock (measured with SDT_PROFILE). The answer
+ * moves slowly, and one walk takes about 5 ms during which nothing else can
+ * allocate: ask at most once every 5 seconds. (-Wl,--wrap in the Makefile.) */
+#include <stdbool.h>
+bool __real_os_get_available_system_memory(uint64_t *size);
+bool __wrap_os_get_available_system_memory(uint64_t *size) {
+  static uint64_t cached, at;
+  static bool ok;
+  const uint64_t now = armGetSystemTick();
+  if (!at || armTicksToNs(now - at) > 5000000000ull) {
+    uint64_t v = 0;
+#if HEAPWATCH
+    extern void heapwatch_walk(const char *); heapwatch_walk("mallinfo");
+#endif
+    const bool r = __real_os_get_available_system_memory(&v);
+    cached = v; ok = r; at = now ? now : 1;
+  }
+  if (size) *size = cached;
+  return ok;
+}
+
+/* ---- libelf, for Mesa 26.2.7 and later ------------------------------------
+ * The driver's VK_NV_cuda_kernel_launch support (nv_cubin.c) reads CUDA
+ * binaries with libelf, which devkitPro does not package. The game never
+ * creates a CUDA module, so these answer "not available": elf_version() says
+ * the library is too old, and every reader fails after it. Weak, so a real
+ * libelf takes over when one is linked. */
+#define ELF_STUB __attribute__((weak))
+ELF_STUB unsigned elf_version(unsigned v) { (void)v; return 0; /* EV_NONE */ }
+ELF_STUB void *elf_memory(char *image, size_t size) { (void)image; (void)size; return NULL; }
+ELF_STUB int elf_kind(void *e) { (void)e; return 0; /* ELF_K_NONE */ }
+ELF_STUB int elf_end(void *e) { (void)e; return 0; }
+ELF_STUB int elf_errno(void) { return 1; }
+ELF_STUB const char *elf_errmsg(int err) { (void)err; return "libelf is not part of this build"; }
+ELF_STUB void *elf_getscn(void *e, size_t i) { (void)e; (void)i; return NULL; }
+ELF_STUB void *elf_nextscn(void *e, void *scn) { (void)e; (void)scn; return NULL; }
+ELF_STUB void *elf_getdata(void *scn, void *data) { (void)scn; (void)data; return NULL; }
+ELF_STUB void *elf64_getshdr(void *scn) { (void)scn; return NULL; }
+ELF_STUB void *elf64_getehdr(void *e) { (void)e; return NULL; }
+ELF_STUB char *elf_strptr(void *e, size_t sec, size_t off) { (void)e; (void)sec; (void)off; return NULL; }
+ELF_STUB int elf_getshdrstrndx(void *e, size_t *dst) { (void)e; (void)dst; return -1; }

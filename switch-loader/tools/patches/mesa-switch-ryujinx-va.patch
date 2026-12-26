@@ -1,0 +1,85 @@
+diff --git a/src/nouveau/horizon/nouveau_horizon_device.c b/src/nouveau/horizon/nouveau_horizon_device.c
+index e319d18..4357321 100644
+--- a/src/nouveau/horizon/nouveau_horizon_device.c
++++ b/src/nouveau/horizon/nouveau_horizon_device.c
+@@ -207,6 +207,22 @@ nouveau_horizon_device_init_va_heap(struct nouveau_horizon_device *device)
+    device->va_start = heap_start;
+    device->va_end = heap_end;
+    util_vma_heap_init(&device->va_heap, heap_start, heap_end - heap_start);
++
++   /* Ryujinx answers a fixed reservation with the start of the free range it
++    * lies in, so only one that starts there is honoured. Reserve everything
++    * once and place mappings inside. A homebrew loader on a console always
++    * provides the process handle; Ryujinx does not. */
++   if (envGetOwnProcessHandle() == INVALID_HANDLE) {
++      u64 got = 0;
++      const u32 small = 0x1000;
++      const Result rc = nvioctlNvhostAsGpu_AllocSpace(
++         device->addr_space.fd, (heap_end - small) / small, small,
++         NvAllocSpaceFlags_FixedOffset, small, &got);
++      device->va_reserved_whole = R_SUCCEEDED(rc) && got == small;
++      nouveau_horizon_log(device, NOUVEAU_HORIZON_LOG_INFO,
++                          "emulator: whole VA reserved: rc=0x%x at 0x%" PRIx64,
++                          R_VALUE(rc), (uint64_t)got);
++   }
+    return NOUVEAU_HORIZON_SUCCESS;
+ }
+ 
+diff --git a/src/nouveau/horizon/nouveau_horizon_memory.c b/src/nouveau/horizon/nouveau_horizon_memory.c
+index 1a30679..62de06c 100644
+--- a/src/nouveau/horizon/nouveau_horizon_memory.c
++++ b/src/nouveau/horizon/nouveau_horizon_memory.c
+@@ -240,6 +240,10 @@ nouveau_horizon_memory_identity_put(
+     */
+    const bool recyclable = !identity->imported && !identity->registered &&
+                            identity->accounting_device != NULL;
++   /* Ryujinx (no process handle) keeps a texture for every presented address and
++    * may write it back after the memory has a new owner: never reuse those. */
++   const bool keep = identity->registered && !identity->imported &&
++                     envGetOwnProcessHandle() == INVALID_HANDLE;
+    if (identity->registered) {
+       assert(_mesa_hash_table_u64_search(runtime->memory_identities,
+                                          identity->nvmap_id) == identity);
+@@ -252,7 +256,7 @@ nouveau_horizon_memory_identity_put(
+    if (!recyclable ||
+        !nouveau_horizon_bo_cache_put(identity->accounting_device, identity)) {
+       nvMapClose(&identity->map);
+-      if (!identity->imported)
++      if (!identity->imported && !keep)
+          free(identity->cpu_addr);
+    }
+ 
+diff --git a/src/nouveau/horizon/nouveau_horizon_private.h b/src/nouveau/horizon/nouveau_horizon_private.h
+index 12701cd..784e684 100644
+--- a/src/nouveau/horizon/nouveau_horizon_private.h
++++ b/src/nouveau/horizon/nouveau_horizon_private.h
+@@ -103,6 +103,7 @@ struct nouveau_horizon_device {
+    uint32_t bind_align_B;
+    uint64_t va_start;
+    uint64_t va_end;
++   bool va_reserved_whole;   /* Ryujinx: see nouveau_horizon_device_init_va_heap */
+ 
+    simple_mtx_t va_mutex;
+    struct util_vma_heap va_heap;
+diff --git a/src/nouveau/horizon/nouveau_horizon_vm.c b/src/nouveau/horizon/nouveau_horizon_vm.c
+index 307526c..71d926e 100644
+--- a/src/nouveau/horizon/nouveau_horizon_vm.c
++++ b/src/nouveau/horizon/nouveau_horizon_vm.c
+@@ -190,7 +190,7 @@ nouveau_horizon_va_create(
+       }
+    }
+ 
+-   Result rc = nvAddressSpaceAllocFixed(
++   Result rc = device->va_reserved_whole ? 0 : nvAddressSpaceAllocFixed(
+       &device->addr_space,
+       (create_info->flags & NOUVEAU_HORIZON_VA_SPARSE) != 0,
+       size_B, va->addr);
+@@ -272,7 +272,7 @@ nouveau_horizon_va_put(struct nouveau_horizon_va *va)
+       FREE(mapping);
+    }
+ 
+-   const Result free_rc = nvAddressSpaceFree(&device->addr_space,
++   const Result free_rc = device->va_reserved_whole ? 0 : nvAddressSpaceFree(&device->addr_space,
+                                               va->addr, va->size_B);
+    if (R_FAILED(free_rc)) {
+       nouveau_horizon_log(device, NOUVEAU_HORIZON_LOG_ERROR,

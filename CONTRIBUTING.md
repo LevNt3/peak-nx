@@ -13,7 +13,7 @@ Thanks for helping with **peak-nx**. Keep contributions focused, clean, and grou
 1. **Read-only source install**: Treat your local Steam PEAK installation strictly as read-only. Never modify files inside it.
 2. **Never commit game assets or generated packs**: Keep `scratch/`, `.venv/`, `switch-app/build/`, and all `.pkscn`/`.pkui` files out of git.
 3. **No third-party DLL decompilations**: Do not decompile Unity, System, Mono, or third-party DLLs into this repository.
-4. **No DRM bypass or piracy tooling**: Document platform SDKs (Steamworks, EOS, GDK, Switch) only as porting blockers and interface boundaries.
+4. **No DRM bypass or piracy tooling**: Document platform SDKs (Steamworks, EOS, GDK, Switch) only as porting blockers and interface boundaries. The recompiled build's offline platform (`tools/recomp/platform/OfflinePlatform.cs`) is the one approved exception.
 
 ## Development Workflow
 

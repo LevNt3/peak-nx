@@ -8,6 +8,8 @@ Targets modded **Nintendo Switch 1** hardware (Horizon OS, ARM64, ~3.2 GiB usabl
 
 > **Legal notice:** You must supply your own legally owned Steam installation of PEAK. This repository does **not** distribute game assets, packed binaries, keys, or DRM-bypass tools.
 
+> **Changing course:** development has moved from the hand-written `switch-app/` below to a true recompilation of PEAK's own code and engine (`switch-loader/`, `tools/recomp/`). It has not run on a real Switch yet. See [docs/true-recompilation.md](docs/true-recompilation.md).
+
 ## Features
 
 - **Native Switch homebrew (`switch-app/`)**: C++20 `libnx` + `deko3d` + `uam` renderer + 48 kHz stereo `audout` audio engine (`peak-nx.nro`).

@@ -11,3 +11,11 @@ __pycache__/
 
 # Decompiled PEAK source: local reference only, never publish
 decompiled/
+
+switch-loader/build/
+switch-loader/*.nro
+switch-loader/*.nacp
+switch-loader/*.elf
+
+# Burst compiler cache: compiled game code
+/Library/
