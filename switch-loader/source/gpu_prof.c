@@ -122,7 +122,8 @@ void gpu_frame(void) {                     /* render thread, at present */
   f->n = 0;
   g_now++;
 }
-void gpu_report(void) {                    /* main thread, every 300 frames; the odd torn number does not matter */
+static int g_marks;
+static void report(void) {                    /* main thread, every 300 frames; the odd torn number does not matter */
   char b[400]; int at = 0;
   for (int i = 0; i < CALLS; i++) if (g_call[i].n) {
     at += snprintf(b + at, sizeof b - at, "%s %u x %.1f ms (worst %lu); ", CALL[i], g_call[i].n, (double)g_call[i].ns / 1e6 / g_call[i].n, (uint64_t)g_call[i].worst / 1000000);
@@ -140,6 +141,14 @@ void gpu_report(void) {                    /* main thread, every 300 frames; the
                 (double)s->passes / n, (double)s->draws / n, (double)s->tris / n / 1000);
     g_sum[m].ns = 0; g_sum[m].passes = 0;
   }
+  g_kinds = 0; g_span = g_busy = 0; g_frames = 0; g_draws = 0; g_tris = 0; g_indirect = 0; g_dispatches = 0;
+}
+
+void gpu_report(void) { if (!g_marks) report(); }
+void gpu_mark(const char *what) {          /* "" only starts over */
+  g_marks = 1;
+  if (what && *what) { debugPrintf("[bench] == %s\n", what); report(); return; }
+  for (int i = 0; i < CALLS; i++) { g_call[i].n = 0; g_call[i].ns = 0; g_call[i].worst = 0; }
   g_kinds = 0; g_span = g_busy = 0; g_frames = 0; g_draws = 0; g_tris = 0; g_indirect = 0; g_dispatches = 0;
 }
 

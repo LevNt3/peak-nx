@@ -104,11 +104,14 @@ void peaknx_rumble(float low, float high) {
 }
 
 void peaknx_loading(int on) { perf_loading(on); }
+/* benchmark (PlayTest.cs): report what was drawn since the last mark */
+void peaknx_mark(const char *what) { void gpu_mark(const char *); gpu_mark(what); appletSetAutoSleepDisabled(true); }
 
 /* dlsym for DllImport("peaknx") */
 void *peak_native_dlsym(const char *name) {
   if (!strcmp(name, "peaknx_pad")) return (void *)peaknx_pad;
   if (!strcmp(name, "peaknx_rumble")) return (void *)peaknx_rumble;
+  if (!strcmp(name, "peaknx_mark")) return (void *)peaknx_mark;
   if (!strcmp(name, "peaknx_loading")) return (void *)peaknx_loading;
   return NULL;
 }

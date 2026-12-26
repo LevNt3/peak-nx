@@ -49,6 +49,40 @@ public class PlayTest : MonoBehaviour {
       yield return new WaitForSecondsRealtime(8); yield return All(((Segment)s).ToString()); }
     L("TOUR DONE"); yield return new WaitForSecondsRealtime(65); L("DONE"); Application.Quit();   // the loader saves the pipelines once a minute
   }
+  // BENCH=1: measures on the console what each part of the picture costs. The loader prints GPU time per pass at every mark.
+  static bool Bench => Environment.GetEnvironmentVariable("BENCH")!=null;
+  [System.Runtime.InteropServices.DllImport("peaknx")] static extern void peaknx_mark(string what);
+  static UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset Urp=>(UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset)UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+  static UnityEngine.Rendering.Universal.UniversalRendererData Rend=>(UnityEngine.Rendering.Universal.UniversalRendererData)Urp.rendererDataList[0];
+  const System.Reflection.BindingFlags Any=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic;
+  static object Field(object o,string f,object v){ var i=o.GetType().GetField(f,Any); if(i==null){ L("no field "+f); return null; } var old=i.GetValue(o); i.SetValue(o,i.FieldType.IsEnum?Enum.ToObject(i.FieldType,Convert.ToInt32(v)):v); return old; }
+  // applies one change and returns how to undo it
+  static Action Urps(string f,object v){ var o=Field(Urp,f,v); return ()=>Field(Urp,f,o); }
+  static Action Priming(){ Rend.depthPrimingMode=UnityEngine.Rendering.Universal.DepthPrimingMode.Forced; return ()=>Rend.depthPrimingMode=UnityEngine.Rendering.Universal.DepthPrimingMode.Disabled; }
+  static Action Scale(float v){ var o=Urp.renderScale; Urp.renderScale=v; return ()=>Urp.renderScale=o; }
+  static Action Upscaler(UnityEngine.Rendering.Universal.UpscalingFilterSelection f){ var o=Urp.upscalingFilter; Urp.upscalingFilter=f; return ()=>Urp.upscalingFilter=o; }
+  static Action Feature(int i){ var f=Rend.rendererFeatures[i]; var on=f.isActive; f.SetActive(false); return ()=>f.SetActive(on); }
+  static Action Shadows(float d){ var o=Urp.shadowDistance; Urp.shadowDistance=d; return ()=>Urp.shadowDistance=o; }
+  static Action Mirrors(){ var c=Camera.allCameras.Where(x=>x.targetTexture&&x!=Camera.main).ToList(); L("other cameras: "+string.Join(", ",c.Select(x=>x.name+" "+x.targetTexture.width+"x"+x.targetTexture.height))); foreach(var x in c) x.enabled=false; return ()=>{ foreach(var x in c) if(x) x.enabled=true; }; }
+  static Action Post(){ var d=Camera.main.GetComponent<UnityEngine.Rendering.Universal.UniversalAdditionalCameraData>(); var o=d.renderPostProcessing; d.renderPostProcessing=false; return ()=>d.renderPostProcessing=o; }
+  static Action Lights(){ var ls=FindObjectsByType<Light>(FindObjectsSortMode.None).Where(l=>l.type!=LightType.Directional&&l.enabled).ToList(); L("small lights: "+ls.Count+", with shadows "+ls.Count(l=>l.shadows!=LightShadows.None)); foreach(var l in ls) l.enabled=false; return ()=>{ foreach(var l in ls) if(l) l.enabled=true; }; }
+  static Action And(params Action[] undo)=>()=>{ foreach(var u in undo.Reverse()) u(); };
+  IEnumerator Measure(string where,string what,Func<Action> change,bool shoot=false){ Action undo=null; try{ undo=change(); }catch(Exception e){ L($"{what}: {e.GetType().Name} {e.Message}"); yield break; }
+    for(int i=0;i<30;i++) yield return null; peaknx_mark(""); float t=Time.realtimeSinceStartup; for(int i=0;i<60;i++) yield return null; peaknx_mark($"{where} / {what}: {(Time.realtimeSinceStartup-t)/60*1000:F1} ms a frame"); if(shoot) yield return Shot("bench_"+where+"_"+what.Replace(' ','_')); undo(); }
+  IEnumerator BenchHere(string w,bool all){ var stp=UnityEngine.Rendering.Universal.UpscalingFilterSelection.STP; var fsr=UnityEngine.Rendering.Universal.UpscalingFilterSelection.FSR; var linear=UnityEngine.Rendering.Universal.UpscalingFilterSelection.Linear;
+    Urp.renderScale=.4f; Urp.upscalingFilter=stp;
+    yield return Measure(w,"base",()=>()=>{},true); yield return Measure(w,"priming",Priming,true); yield return Measure(w,"no mirrors",Mirrors);
+    yield return Measure(w,"soft shadows low",()=>Urps("m_SoftShadowQuality",1),true); yield return Measure(w,"no shadows",()=>Shadows(0));
+    yield return Measure(w,"fsr",()=>Upscaler(fsr),true); yield return Measure(w,"linear",()=>Upscaler(linear),true); yield return Measure(w,"no small lights",Lights);
+    for(int i=0;i<Rend.rendererFeatures.Count;i++) if(Rend.rendererFeatures[i].isActive){ int k=i; yield return Measure(w,"without feature "+i,()=>Feature(k),true); }
+    if(all){ yield return Measure(w,"scale 0.5",()=>Scale(.5f),true); yield return Measure(w,"scale 0.6",()=>Scale(.6f)); yield return Measure(w,"soft shadows medium",()=>Urps("m_SoftShadowQuality",2),true); yield return Measure(w,"shadow map 1024",()=>Urps("m_MainLightShadowmapResolution",1024),true);
+      yield return Measure(w,"no post",Post); yield return Measure(w,"no resident drawer",()=>{ var o=Urp.gpuResidentDrawerMode; Urp.gpuResidentDrawerMode=UnityEngine.Rendering.GPUResidentDrawerMode.Disabled; return ()=>Urp.gpuResidentDrawerMode=o; });
+      yield return Measure(w,"no reflection probe blending",()=>And(Urps("m_ReflectionProbeBlending",false),Urps("m_ReflectionProbeBoxProjection",false))); }
+    yield return Measure(w,"priming, soft low, no mirrors",()=>And(Priming(),Urps("m_SoftShadowQuality",1),Mirrors()),true);
+    yield return Measure(w,"priming, soft low, no mirrors, scale 0.6",()=>And(Priming(),Urps("m_SoftShadowQuality",1),Mirrors(),Scale(.6f)),true);
+    yield return Measure(w,"priming, soft low, no mirrors, scale 0.6 fsr",()=>And(Priming(),Urps("m_SoftShadowQuality",1),Mirrors(),Scale(.6f),Upscaler(fsr)),true); }
+  IEnumerator BenchLevel(){ yield return BenchHere("beach",true); foreach(var s in new[]{Segment.Tropics,Segment.Alpine,Segment.Caldera}){ try{ MapHandler.JumpToSegment(s); }catch(Exception e){ L("jump: "+e.Message); } yield return new WaitForSecondsRealtime(15); yield return BenchHere(s.ToString(),false); }
+    L("BENCH DONE"); yield return new WaitForSecondsRealtime(5); Application.Quit(); }
   IEnumerator Run(){
     yield return Until("Title",()=>SceneManager.GetActiveScene().name=="Title",60);
     yield return new WaitForSecondsRealtime(4); L("buttons: "+string.Join(" / ",FindObjectsByType<Button>(FindObjectsSortMode.None).Select(Txt))); yield return Shot("title");
@@ -60,11 +94,12 @@ public class PlayTest : MonoBehaviour {
     yield return Until("Airport",()=>SceneManager.GetActiveScene().name=="Airport"&&Character.localCharacter,90);
     yield return new WaitForSecondsRealtime(6); yield return Shot("airport"); Mem("airport");
     yield return Until("Loaded",()=>!LoadingScreenHandler.loading,180);
+    if(Bench) yield return BenchHere("airport",true);
     if(Tour!=null){ yield return All("airport"); var maps=SingletonAsset<MapBaker>.Instance; L("levels "+string.Join(" ",maps.BiomeIDs));
       NextLevelService.debugLevelIndexOffset=int.Parse(Tour)-GameHandler.GetService<NextLevelService>().NextLevelIndexOrFallback; if(NextLevelService.debugLevelIndexOffset<0) NextLevelService.debugLevelIndexOffset+=maps.ScenePaths.Length; }
     FindAnyObjectByType<AirportCheckInKiosk>().StartGame(0);
     yield return Until("Level",()=>SceneManager.GetActiveScene().name.StartsWith("Level_")&&Character.localCharacter,180);
-    yield return new WaitForSecondsRealtime(12); yield return Shot("level_start"); Mem("level"); if(Tour!=null){ yield return TourLevel(); yield break; }
+    yield return new WaitForSecondsRealtime(12); yield return Shot("level_start"); Mem("level"); if(Tour!=null){ yield return TourLevel(); yield break; } if(Bench){ yield return BenchLevel(); yield break; }
     yield return new WaitForSecondsRealtime(15); yield return Shot("level_awake");
     var p0=Character.localCharacter.Center;
     st.leftStick=new Vector2(0,1); yield return new WaitForSecondsRealtime(4); L($"walked {(Character.localCharacter.Center-p0).magnitude:F1}m"); yield return Shot("walk");
