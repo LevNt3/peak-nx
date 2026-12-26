@@ -46,7 +46,9 @@ The game's rules, scenes and numbers are untouched. These are the differences:
 - **Handheld profile**: the game thinks it runs on a Steam Deck and picks its own settings for that.
 - **Level switch** (`LevelSwitch.cs`): the old level is unloaded before the next one loads. PEAK keeps both for a moment.
 - **Light maps** (`LightMap.cs`): loaded piece by piece, to stay under the memory limit.
-- **Sky**: uncompressed cube maps of 1024 and up lose their top level. Long sounds stay compressed in memory.
+- **Sky and sounds**: uncompressed cube maps of 1024 and up lose their top level. Long sounds stay compressed in memory.
+- **Interface images**: those without mipmaps, 512 and up (300 if uncompressed), are halved when they are uploaded, for 720p.
+- **Mirror and guidebook**: drawn at 1024x512 and 1200x600 (`Textures.cs`). Not opened in any test yet.
 - **Garbage collector**: `patch_gc.py` stops threads through Horizon calls, as signals do not exist there.
 
 Changes to Unity's engine are made in memory at start (`switch-loader/source/engine_patch.c`, each with its reason); the
@@ -56,9 +58,9 @@ file on the SD card is Unity's own. Offsets are for this exact version, and the 
 
 | | MB |
 | --- | --- |
-| Heap in use on an island | ~2,600 |
-| of which graphics | ~1,220 (peak 1,299) |
-| of which engine and game objects | ~960 (peak 988) |
+| Heap in use on an island | ~2,350 |
+| of which graphics | ~970 (peak 989) |
+| of which engine and game objects | ~935 (peak 967) |
 
 ## Not proven
 
