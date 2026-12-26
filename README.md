@@ -29,7 +29,7 @@ Targets modded **Nintendo Switch 1** hardware (Horizon OS, ARM64, ~3.2 GiB usabl
 - `tools/` — Read-only `UnityPy` asset packers (`pack_all.py`, `pack_scene.py`, `pack_ui.py`, `pack_audio.py`, `pack_items.py`, `pack_world.py`, `peak_paths.py`)
 - `docs/` — Static analysis, shader/scene audit, and Switch porting docs
 - `inventory/` — Byte-size inventories of `PEAK_Data/Managed/` and `PEAK_Data/Plugins/`
-- `decompiled/` — Decompiled `Assembly-CSharp` and 19 studio/porting `.asmdef` assemblies (reference baseline; no Unity/System/third-party DLLs)
+- `decompiled/` *(gitignored, local only)* — Generate it from your own install with the command in `AGENTS.md`; it is never published
 - `AGENTS.md` — Guidelines and workspace layout for AI coding agents
 
 ## Prerequisites
@@ -107,4 +107,4 @@ Original source code, build scripts, tools, shaders, and documentation authored 
 
 ### Third-Party Notice
 
-PEAK and all associated game assets, trademarks, and decompiled third-party code in `decompiled/` remain the property of their respective copyright holders (LandCrab / Landfall / Aggro Crab) and are excluded from this license.
+PEAK and all associated game assets, code, and trademarks remain the property of their respective copyright holders (LandCrab / Landfall / Aggro Crab) and are excluded from this license.

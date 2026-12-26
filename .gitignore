@@ -8,3 +8,6 @@ scratch/
 switch-app/build/
 __pycache__/
 *.pyc
+
+# Decompiled PEAK source: local reference only, never publish
+decompiled/

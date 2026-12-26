@@ -12,6 +12,8 @@ Reverse-engineering and porting/reimplementation feasibility workspace for the S
 
 ## Workspace Layout
 
+`decompiled/` is gitignored and local only. Regenerate it with the command below if it is missing.
+
 - `decompiled/Assembly-CSharp/` — Decompiled `Assembly-CSharp.dll` (1,165 `.cs` files)
 - `decompiled/Assembly-CSharp-firstpass/` — Decompiled `Assembly-CSharp-firstpass.dll` (16 `.cs` files, DOTween modules + glue)
 - `decompiled/<StudioAssembly>/` — All 19 custom studio/porting `.asmdef` DLLs (508 `.cs` files total):
@@ -53,6 +55,6 @@ cmake --build switch-app/build
 
 - Treat the located PEAK install directory (`$PEAK_DIR`) as strictly **read-only**.
 - Do **not** decompile Unity, System, Mono, or third-party DLLs into this repository.
-- Keep `scratch/` and virtualenvs gitignored; never commit extracted game assets.
+- Keep `scratch/`, `decompiled/` and virtualenvs gitignored; never commit extracted game assets, decompiled or generated game code, or Unity binaries.
 - Keep analysis focused on **Nintendo Switch (Horizon OS, ARM64, ~3.2 GB usable RAM)** feasibility—do not assume Win32, x86_64, Steamworks, or Switch 2 hardware (even though the codebase references `RuntimePlatform.Switch2`).
 - Document platform SDKs (Steamworks, EOS, GDK, Switch) purely as porting blockers and interface boundaries; do not add DRM-bypass tooling or emulators.
