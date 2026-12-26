@@ -531,7 +531,9 @@ static long pread_impl_unguarded(int fd, void *buf, size_t n, long off) {
 static long pread_impl(int fd, void *buf, size_t n, long off) {
   extern int fdg_enter(int); extern void fdg_leave(int);
   if (!fdg_enter(fd)) return -1;
+  const u64 t0 = armGetSystemTick();
   long r = pread_impl_unguarded(fd, buf, n, off);
+  io_note("read", t0, r);
   fdg_leave(fd);
   return r;
 }

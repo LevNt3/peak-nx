@@ -30,35 +30,15 @@ static int log_is_noisy(const char *t) {
 }
 #endif
 
-/* Log file, deliberately NOT flushed per line.
- *
- * WHY THIS MATTERS MORE THAN IT LOOKS
- * Unity's Debug.Log reaches us through __android_log_print -> debugPrintf, and
- * the engine logs heavily during startup (the Play Games plugin alone emits a
- * dozen lines). This used to fflush() on every call, and each flush is a
- * synchronous fs IPC to the SD card. The first on-hardware loading-screen hang
- * was exactly this: seven watchdog stalls over 48 seconds, and at EVERY one the
- * engine main thread was parked in
- *     svcSendSyncRequest <- fsFileWrite <- fsdev_write <- _write_r
- * i.e. it was not deadlocked, it was spending all of frame 0 writing our own log
- * one flush at a time.
- *
- * Now: a 64 KB buffer, flushed on a timer, on important lines, and explicitly by
- * the crash handler. A crash still gets a complete log because
- * debug_log_flush() is called from the exception path before anything else. */
+/* The log is formatted into memory; a thread of its own writes it to the card (log_writer). A write to the card can take
+ * seconds, and on hardware every thread that logged waited for it, the game's main thread once a second. Only starting up
+ * and the crash handler write directly. When the card is stuck and both halves are full, lines are dropped and counted. */
 static FILE   *g_logf = NULL;
-static char    g_logbuf[64 * 1024];
-static unsigned g_log_buffered;        /* bytes in g_logbuf since the last flush */
-static uint64_t g_log_last_flush_ns = 0;
-static int      g_log_dirty = 0;
-
-#define LOG_FLUSH_INTERVAL_NS  10000000000ull  /* 10s */
-
-static uint64_t log_now_ns(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
+static char    g_logbuf[2][128 * 1024];
+static int     g_log_half;
+static unsigned g_log_buffered;        /* bytes in the half being filled */
+static Mutex   g_log_io;               /* held while the other half is written */
+static int     g_log_writer;           /* the thread runs */
 
 /* Lines that must reach the card immediately.
  *
@@ -299,22 +279,30 @@ int stallPrintf(char *text, ...) {
  * lines live, was thrown away. The caller can now say so. */
 static int log_flush_impl(int force) {
 #if DEBUG_LOG
-  if (!lock_bounded(&g_log_lock, &g_log_wedged, "debug.log", force)) return 0;
-  /* Take the FILE* under the lock, flush OUTSIDE it: fflush is a blocking SD
-   * write, and this file's whole design is that no such write happens with the
-   * global log mutex held. debugPrintf has always done it this way; this one
-   * did not. */
-  FILE *f = (g_logf && g_log_dirty) ? g_logf : NULL;
-  g_log_dirty = 0;
-  g_log_last_flush_ns = log_now_ns();
-  g_log_buffered = 0;
+  if (!lock_bounded(&g_log_io, &g_log_wedged, "debug.log", force)) return 0;
+  g_log_wedged = 0;
+  mutexLock(&g_log_lock);                         /* only ever held to format a line into memory */
+  const char *from = g_logbuf[g_log_half]; const unsigned n = g_log_buffered, lost = g_log_dropped;
+  g_log_half ^= 1; g_log_buffered = 0; g_log_dropped = 0;
   mutexUnlock(&g_log_lock);
-  if (f) fflush(f);
+  if (!g_logf && (g_logf = fopen(bp_log_path(), "a"))) setvbuf(g_logf, NULL, _IONBF, 0);
+  if (g_logf && n) fwrite(from, 1, n, g_logf);
+  if (g_logf && lost) fprintf(g_logf, "[log] %u lines were dropped: the card did not keep up\n", lost);
+  mutexUnlock(&g_log_io);
   return 1;
 #else
   (void)force;
   return 1;
 #endif
+}
+static void log_writer(void *arg) {
+  (void)arg;
+  for (;;) { svcSleepThread(500000000ull); if (g_log_buffered || g_log_dropped) log_flush_impl(1); }
+}
+void debug_log_start_writer(void) {
+  static Thread t;
+  if (!DEBUG_LOG || R_FAILED(threadCreate(&t, log_writer, NULL, NULL, 0x4000, 0x3B, -2))) return;
+  g_log_writer = R_SUCCEEDED(threadStart(&t));
 }
 void debug_log_flush(void)       { (void)log_flush_impl(0); }
 int  debug_log_flush_force(void) { return log_flush_impl(1); }
@@ -398,7 +386,6 @@ uint32_t util_stall_lock_owner(void) { return 0; }
 #if DEBUG_LOG
 uint32_t port_frame_count(void);   /* main.c */
 static void log_emit(const char *cls, const char *fmt, va_list *ap, const char *literal) {
-  int want_flush = 0;
   if (log_is_noisy(cls)) return;
   if (log_is_important(cls)) {            /* also to a debugger or emulator: survives a crash that loses the file's end */
     char t[256]; int n;
@@ -406,51 +393,13 @@ static void log_emit(const char *cls, const char *fmt, va_list *ap, const char *
     else { va_list c; va_copy(c, *ap); n = vsnprintf(t, sizeof t, fmt, c); va_end(c); }
     if (n > 0) svcOutputDebugString(t, n < (int)sizeof t ? (u64)n : sizeof t - 1);
   }
-  if (!lock_bounded(&g_log_lock, &g_log_wedged, "debug.log", 0)) { g_log_dropped++; return; }
-  if (g_log_wedged) {
-    g_log_wedged = 0;
-    if (g_logf) fprintf(g_logf, "[log] %u debug lines were dropped while the log lock was held\n", g_log_dropped);
-  }
-  if (!g_logf) {
-    g_logf = fopen(bp_log_path(), "a");
-    if (g_logf) setvbuf(g_logf, g_logbuf, _IOFBF, sizeof g_logbuf);
-    g_log_last_flush_ns = log_now_ns();
-  }
-  if (g_logf) {
-    int wrote;
-    if (literal) wrote = (fputs(literal, g_logf) >= 0) ? (int)strlen(literal) : 0;
-    else         wrote = vfprintf(g_logf, fmt, *ap);
-    g_log_dirty = 1;
-    /* Flush BEFORE the buffer fills, not just on the timer.
-     *
-     * The explicit flush below is deliberately outside the lock. But the FILE is
-     * fully buffered over 64 KB, and a FULL buffer makes vfprintf() write to the
-     * card by itself -- INSIDE the lock. That is the one case the note below does
-     * not cover, and at a 10 second timer a busy boot fills 64 KB long before it
-     * expires. Whichever thread happens to overflow the buffer then blocks in the
-     * filesystem while holding a global mutex, which is exactly what the watchdog
-     * reported twice:
-     *
-     *   [log] debug.log lock held >2s by ... (Background Job.Worker 1)
-     *
-     * Flushing at three quarters full keeps the implicit write from ever
-     * happening, so nothing writes to the card with the lock held. This is not a
-     * consequence of the trace volume -- it needs only enough logging to fill a
-     * buffer, which any run does -- but more logging reaches it sooner. */
-    g_log_buffered += (unsigned)(wrote > 0 ? wrote : 0);
-    uint64_t now = log_now_ns();
-    want_flush = (log_is_important(cls) || !port_frame_count() ||     /* starting up: every line counts */
-                  g_log_buffered >= (sizeof g_logbuf * 3u) / 4u ||
-                  now - g_log_last_flush_ns >= LOG_FLUSH_INTERVAL_NS);
-    if (want_flush) { g_log_dirty = 0; g_log_last_flush_ns = now; g_log_buffered = 0; }
-  }
+  mutexLock(&g_log_lock);
+  char *to = g_logbuf[g_log_half] + g_log_buffered; const size_t room = sizeof g_logbuf[0] - g_log_buffered;
+  const int n = literal ? snprintf(to, room, "%s", literal) : vsnprintf(to, room, fmt, *ap);
+  if (n > 0 && (size_t)n < room) g_log_buffered += (unsigned)n; else g_log_dropped++;
+  const int now = !g_log_writer;                                  /* starting up: every line counts */
   mutexUnlock(&g_log_lock);
-
-  /* Flush OUTSIDE the lock. Holding a global mutex across a blocking SD write
-   * makes every other thread that logs wait on whichever thread is currently
-   * stuck in the filesystem -- which silenced the watchdog in exactly the runs
-   * where it was needed. newlib serialises the FILE* internally. */
-  if (want_flush && g_logf) fflush(g_logf);
+  if (now) log_flush_impl(0);
 }
 #endif
 
@@ -499,10 +448,10 @@ void perf_init(void) {
   }
   debugPrintf("[perf] clocks: handheld 0x%x, docked 0x%x\n", a, b);
 }
+int perf_is_loading;
 void perf_loading(int on) {
-  static int now;
-  if (now == on) return;
-  now = on;
+  if (perf_is_loading == on) return;
+  perf_is_loading = on;
   const Result rc = appletSetCpuBoostMode(on ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
   debugPrintf("[perf] %s (0x%x)\n", on ? "loading: CPU boost" : "playing", rc);
 }
@@ -554,4 +503,35 @@ uint32_t nx_process_handle(void) {
   }
   debugPrintf("[boot] process handle from a session: %#x\n", g_process);
   return g_process ? g_process : INVALID_HANDLE;
+}
+
+/* ---- how the card behaves: totals with every [fps] line, and each access that took over 300 ms ---- */
+static struct { _Atomic uint32_t n; _Atomic uint64_t bytes, ns, worst; } g_io;
+void io_note(const char *what, uint64_t t0, long bytes) {
+  const uint64_t ns = armTicksToNs(armGetSystemTick() - t0);
+  g_io.n++; g_io.ns += ns; if (bytes > 0) g_io.bytes += (uint64_t)bytes;
+  uint64_t w = g_io.worst; while (ns > w && !__atomic_compare_exchange_n((uint64_t *)&g_io.worst, &w, ns, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+  if (ns > 300000000ull) debugPrintf("[io] slow %s: %lu ms for %ld KB\n", what, ns / 1000000, bytes >> 10);
+}
+void io_report(void) {
+  const uint32_t n = g_io.n;
+  if (n) debugPrintf("[io] %u reads and writes, %lu KB, %lu ms in all, worst %lu ms\n", n, (uint64_t)g_io.bytes >> 10, (uint64_t)g_io.ns / 1000000, (uint64_t)g_io.worst / 1000000);
+  g_io.n = 0; g_io.bytes = 0; g_io.ns = 0; g_io.worst = 0;
+  ApmPerformanceMode mode = 0; u32 conf = 0;
+  static u32 last;
+  if (R_SUCCEEDED(apmGetPerformanceMode(&mode)) && R_SUCCEEDED(apmGetPerformanceConfiguration(mode, &conf)) && conf != last) {
+    last = conf; debugPrintf("[perf] clock setting in use: %s, %#x\n", mode == ApmPerformanceMode_Boost ? "docked" : "handheld", conf);
+  }
+}
+
+/* The driver writes its errors to stderr, which goes nowhere on this system: to the log with them. */
+#include <sys/iosupport.h>
+static ssize_t err_write(struct _reent *r, void *fd, const char *s, size_t n) {
+  (void)r; (void)fd;
+  if (n) debugPrintf("[driver] %.*s%s", (int)(n > 900 ? 900 : n), s, s[n - 1] == '\n' ? "" : "\n");
+  return (ssize_t)n;
+}
+void stderr_to_log(void) {
+  static const devoptab_t d = { .name = "err", .write_r = err_write };
+  devoptab_list[STD_ERR] = &d; setvbuf(stderr, NULL, _IOLBF, 1024);
 }

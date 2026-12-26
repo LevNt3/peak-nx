@@ -173,6 +173,7 @@ int main(int argc, char *argv[]) {
   bp_resolve_game_root(argc, argv);      /* first: debug.log lives there */
   bp_config_load();
   crash_log_init(); wd_log_init(); io_log_init();
+  { void stderr_to_log(void); stderr_to_log(); }
   debugPrintf("[boot] === PEAK for Switch, Unity 6000.3.15f1, PEAK " CS_VERSION_NAME " ===\n");
   bp_root_report(argc, argv);
   sdt_env_init();

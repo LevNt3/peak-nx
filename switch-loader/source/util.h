@@ -79,6 +79,8 @@ int retm1(void);
 #define BIONIC_TLS_TP_OFFSET 0x200   /* tp points into the block: headroom for any negative bionic TLS slots */
 void install_bionic_tls(void *buf);
 void nx_quit(void) __attribute__((noreturn));
+void debug_log_start_writer(void);
+void io_note(const char *what, uint64_t t0, long bytes);   /* one access to the card, begun at tick t0 */
 
 /* Reinstall the main thread's pointer without clearing its live bionic slots. */
 void bp_set_main_tls(void *buf);

@@ -113,7 +113,7 @@ static VkResult VKAPI_CALL b_CreateDevice(VkPhysicalDevice pd, const VkDeviceCre
   for (uint32_t i = 0; i < ci->enabledExtensionCount; i++)
     debugPrintf("[vk]   device extension %s\n", ci->ppEnabledExtensionNames[i]);
   VkResult r = vkCreateDevice(pd, ci, alloc, out);
-  if (r == VK_SUCCESS) V.dev = *out;
+  if (r == VK_SUCCESS) { V.dev = *out; void gpu_device(VkPhysicalDevice, VkDevice); gpu_device(pd, *out); }
   debugPrintf("[vk] vkCreateDevice (%u extensions) -> %d\n", ci->enabledExtensionCount, r);
   return r;
 }
@@ -181,7 +181,12 @@ static void pc_maybe_save(void);
 static VkResult VKAPI_CALL b_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pi) {
   PFN_vkQueuePresentKHR real = (PFN_vkQueuePresentKHR)vkGetDeviceProcAddr(V.dev, "vkQueuePresentKHR");
   pc_maybe_save();
-  return real ? real(queue, pi) : VK_ERROR_EXTENSION_NOT_PRESENT;
+  void gpu_frame(void), gpu_note(int, uint64_t, int);
+  gpu_frame();
+  const u64 t0 = armGetSystemTick();
+  const VkResult r = real ? real(queue, pi) : VK_ERROR_EXTENSION_NOT_PRESENT;
+  gpu_note(3, t0, r);
+  return r;
 }
 
 /* ---- the pipeline cache, kept across runs -----------------------------------
@@ -189,7 +194,7 @@ static VkResult VKAPI_CALL b_QueuePresentKHR(VkQueue queue, const VkPresentInfoK
  * a few hundred. The engine would save its VkPipelineCache at onPause, but the
  * port is suspended or closed without one. So the bridge does it: the engine's
  * cache is created from <root>/cache/pipelines.bin when it brings no data of
- * its own, and written back whenever it has grown (checked every 20 s from the
+ * its own, and written back whenever it has grown (checked every 60 s from the
  * present call, written on a thread of its own). The driver checks the file's
  * header itself and ignores a cache from another driver build. */
 #include <pthread.h>
@@ -202,19 +207,23 @@ static VkResult VKAPI_CALL b_CreatePipelineCache(VkDevice dev, const VkPipelineC
                                                  const VkAllocationCallbacks *alloc, VkPipelineCache *out) {
   VkPipelineCacheCreateInfo c = *ci;
   void *data = NULL; long len = 0;
-  if (!PC.cache && ci->initialDataSize == 0) {
+  const int first = !PC.cache;                     /* the engine's own file and ours are both used, see below */
+  if (first) {
     char p[700]; pc_path(p, sizeof p, "pipelines.bin");
     FILE *f = fopen(p, "rb");
     if (f) {
       fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET);
       data = len > 0 && len < (64l << 20) ? malloc((size_t)len) : NULL;
-      if (data && fread(data, 1, (size_t)len, f) == (size_t)len) { c.initialDataSize = (size_t)len; c.pInitialData = data; }
+      if (data && fread(data, 1, (size_t)len, f) != (size_t)len) { free(data); data = NULL; }
       fclose(f);
     }
   }
   VkResult r = vkCreatePipelineCache(dev, &c, alloc, out);
-  if (r != VK_SUCCESS && c.pInitialData != ci->pInitialData) r = vkCreatePipelineCache(dev, ci, alloc, out);
-  if (r == VK_SUCCESS && !PC.cache) {
+  if (r == VK_SUCCESS && data) {
+    VkPipelineCache ours; c.initialDataSize = (size_t)len; c.pInitialData = data;
+    if (vkCreatePipelineCache(dev, &c, alloc, &ours) == VK_SUCCESS) { vkMergePipelineCaches(dev, *out, 1, &ours); vkDestroyPipelineCache(dev, ours, alloc); }
+  }
+  if (r == VK_SUCCESS && first) {
     PC.cache = *out; PC.checked = armGetSystemTick();
     size_t now = 0; vkGetPipelineCacheData(dev, *out, &now, NULL);
     PC.saved = now;
@@ -226,6 +235,10 @@ static VkResult VKAPI_CALL b_CreatePipelineCache(VkDevice dev, const VkPipelineC
 
 static void *pc_write_main(void *arg) {
   (void)arg;
+  size_t len = 0;                                  /* collecting it takes tens of ms, so that happens here as well */
+  if (vkGetPipelineCacheData(V.dev, PC.cache, &len, NULL) != VK_SUCCESS || len <= PC.saved + 4096 || !(PC.buf = malloc(len))) { PC.writing = 0; return NULL; }
+  if (vkGetPipelineCacheData(V.dev, PC.cache, &len, PC.buf) < 0) { free(PC.buf); PC.buf = NULL; PC.writing = 0; return NULL; }
+  PC.len = PC.saved = len;
   char tmp[700], dst[700], dir[700];
   pc_path(dir, sizeof dir, ""); dir[strlen(dir) - 1] = 0; mkdir(dir, 0777);
   pc_path(tmp, sizeof tmp, "pipelines.tmp"); pc_path(dst, sizeof dst, "pipelines.bin");
@@ -243,16 +256,11 @@ static void *pc_write_main(void *arg) {
 static void pc_maybe_save(void) {
   if (!PC.cache || PC.writing) return;
   const u64 t = armGetSystemTick();
-  if (armTicksToNs(t - PC.checked) < 20000000000ull) return;
+  if (armTicksToNs(t - PC.checked) < 60000000000ull) return;
   PC.checked = t;
-  size_t len = 0;
-  if (vkGetPipelineCacheData(V.dev, PC.cache, &len, NULL) != VK_SUCCESS || len <= PC.saved + 4096) return;
-  void *buf = malloc(len);
-  if (!buf) return;
-  if (vkGetPipelineCacheData(V.dev, PC.cache, &len, buf) < 0) { free(buf); return; }
-  PC.buf = buf; PC.len = len; PC.saved = len; PC.writing = 1;
+  PC.writing = 1;
   pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 0x10000);
-  if (pthread_create(&th, &at, pc_write_main, NULL) != 0) { free(buf); PC.buf = NULL; PC.writing = 0; }
+  if (pthread_create(&th, &at, pc_write_main, NULL) != 0) PC.writing = 0;
   else pthread_detach(th);
 }
 
@@ -311,7 +319,8 @@ static void *override_of(const char *name) {
   if (bp_skip_draws && (!strncmp(name, "vkCmdDraw", 9) || !strncmp(name, "vkCmdDispatch", 13) || !strcmp(name, "vkCmdCopyBuffer"))) return no_draw;
   for (size_t i = 0; i < sizeof g_over / sizeof g_over[0]; i++)
     if (!strcmp(name, g_over[i].name)) return g_over[i].fn;
-  return NULL;
+  void *gpu_prof_override(const char *);
+  return gpu_prof_override(name);
 }
 
 static PFN_vkVoidFunction VKAPI_CALL b_GetInstanceProcAddr(VkInstance inst, const char *name) {

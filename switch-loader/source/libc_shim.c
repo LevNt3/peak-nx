@@ -2418,11 +2418,17 @@ size_t fwrite_fake(const void *ptr, size_t size, size_t n, FILE *f) {
 #endif
     return n;
   }
-  return fwrite(ptr, size, n, f);
+  const u64 t0 = armGetSystemTick();
+  const size_t r = fwrite(ptr, size, n, f);
+  io_note("write", t0, (long)(r * size));
+  return r;
 }
 size_t fread_fake(void *ptr, size_t size, size_t n, FILE *f) {
   if (is_fake_file(f)) return 0;
-  return fread(ptr, size, n, f);
+  const u64 t0 = armGetSystemTick();
+  const size_t r = fread(ptr, size, n, f);
+  io_note("read", t0, (long)(r * size));
+  return r;
 }
 int fputc_fake(int c, FILE *f) { if (is_fake_file(f)) return c; return fputc(c, f); }
 int fputs_fake(const char *s, FILE *f) { if (is_fake_file(f)) { debugPrintf("stdio: %s", s); return 0; } return fputs(s, f); }
@@ -2500,7 +2506,9 @@ long read_fake_unguarded(int fd, void *buf, size_t count) {
 }
 long read_fake(int fd, void *buf, size_t count) {
   if (!fdg_enter(fd)) return -1;
+  const u64 t0 = armGetSystemTick();
   long r = read_fake_unguarded(fd, buf, count);
+  if (!fakefd_is_fake(fd)) io_note("read", t0, r);
   fdg_leave(fd);
   return r;
 }
@@ -2520,7 +2528,9 @@ long write_fake_unguarded(int fd, const void *buf, size_t count) {
 }
 long write_fake(int fd, const void *buf, size_t count) {
   if (!fdg_enter(fd)) return -1;
+  const u64 t0 = armGetSystemTick();
   long r = write_fake_unguarded(fd, buf, count);
+  if (!fakefd_is_fake(fd)) io_note("write", t0, r);
   fdg_leave(fd);
   return r;
 }

@@ -33,7 +33,8 @@
  * frames are now identifiable by their own [loop] SLOW markers, and waiting 6s
  * into a 100% CPU spin risks the console being power-cycled before the dump
  * lands. False positives during load are cheap; a missed dump is not. */
-#define DIAG_STALL_NS      (8000ull * 1000ull * 1000ull)   /* declare stall: 8s. First launch copies files to the SD for >3s; a 3s threshold paused every thread for a false alarm. */
+extern int perf_is_loading;
+#define DIAG_STALL_NS      ((g_frame > 60 && !perf_is_loading ? 3000ull : 8000ull) * 1000ull * 1000ull)   /* declare stall: 8s. First launch copies files to the SD for >3s; a 3s threshold paused every thread for a false alarm. */
 #define DIAG_REDUMP_NS     (6000ull * 1000ull * 1000ull)   /* re-dump cadence    */
 
 typedef struct {

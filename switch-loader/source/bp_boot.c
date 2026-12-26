@@ -78,6 +78,8 @@ static void fps_log(void) {
   debugPrintf("[fps] %.1f fps over %u frames; worst %.0f ms; %u over 34 ms, %u over 50 ms | audio %s\n",
               n / ((double)armTicksToNs(t - start) / 1e9), n, worst, over34, over50, audio);
   n = over34 = over50 = 0; worst = 0; start = t;
+  void io_report(void); io_report();
+  void gpu_report(void); gpu_report();
 }
 
 int bp_boot_and_run(void) {
@@ -100,7 +102,7 @@ int bp_boot_and_run(void) {
 
   debugPrintf("[boot] entering the frame loop\n");
   unsigned frames = 0;
-  u64 flushed = armGetSystemTick();
+  debug_log_start_writer();
   while (appletMainLoop() && !jni_quit_requested) {
     if (focused != sdt_focused()) {
       focused = sdt_focused();
@@ -129,8 +131,6 @@ int bp_boot_and_run(void) {
       void vkmem_dump(const char *); vkmem_dump("now");
 #endif
     }
-    /* a crash that takes the process with it loses the log's buffer: at most a second of it */
-    if (DEBUG_LOG && armTicksToNs(armGetSystemTick() - flushed) > 1000000000ull) { debug_log_flush(); flushed = armGetSystemTick(); }
   }
   debugPrintf("[boot] left the frame loop after %u frames (quit=%d)\n", frames, jni_quit_requested);
   debug_log_flush();
