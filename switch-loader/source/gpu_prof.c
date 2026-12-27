@@ -1,6 +1,7 @@
 /* gpu_prof.c -- where the graphics time goes. Every render pass gets a pair of GPU timestamps; every 300 frames the log
  * says how long each kind of pass took and how many draws it had, and how long the CPU sat in the calls that can block
- * (submit, fences, acquire, present) and in building pipelines. config.txt gpu_profile = 0 turns it off. MIT. */
+ * (submit, fences, acquire, present) and in building pipelines. config.txt gpu_profile = 0 turns it off; 2 also counts
+ * the vertices and pixels that were shaded in each pass (says what a pass waits for, costs a little). MIT. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,9 +14,9 @@ int bp_gpu_profile = 1;
 #define PASSES 256
 #define KINDS  96
 
-typedef struct { uint32_t w, h, color, depth, ncolor, samples; } Kind;
-typedef struct { Kind k; uint64_t ns; uint32_t passes, draws; uint64_t tris; } Sum;
-typedef struct { VkQueryPool pool; _Atomic uint32_t n; struct { Kind k; _Atomic uint32_t draws; _Atomic uint64_t tris; _Atomic int ended; } p[PASSES]; } Frame;
+typedef struct { uint32_t w, h, color, depth, ncolor, samples, sub; } Kind;   /* sub: subpass */
+typedef struct { Kind k; uint64_t ns; uint32_t passes, draws; uint64_t tris, vs, clip, ps; } Sum;
+typedef struct { VkQueryPool pool, stats; _Atomic uint32_t n; struct { Kind k; _Atomic uint32_t draws; _Atomic uint64_t tris; _Atomic int ended; } p[PASSES]; } Frame;
 static Frame g_f[FRAMES];
 static _Atomic uint32_t g_now;
 static VkDevice g_dev;
@@ -42,6 +43,7 @@ static void begin_kind(VkCommandBuffer cb, Kind k) {
   if (i >= PASSES) return;
   f->p[i].k = k; f->p[i].draws = 0; f->p[i].tris = 0; f->p[i].ended = 0;
   vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f->pool, 2 * i);
+  if (f->stats && (k.color || k.depth)) vkCmdBeginQuery(cb, f->stats, i, 0);
   t_pass.f = f; t_pass.i = i;
 }
 static void pass_begin(VkCommandBuffer cb, const VkRenderPassBeginInfo *b) {
@@ -50,6 +52,8 @@ static void pass_begin(VkCommandBuffer cb, const VkRenderPassBeginInfo *b) {
 }
 static void pass_end(VkCommandBuffer cb) {
   if (!t_pass.f) return;
+  const Kind *k = &t_pass.f->p[t_pass.i].k;
+  if (t_pass.f->stats && (k->color || k->depth)) vkCmdEndQuery(cb, t_pass.f->stats, t_pass.i);
   vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, t_pass.f->pool, 2 * t_pass.i + 1);
   t_pass.f->p[t_pass.i].ended = 1; t_pass.f = NULL;
 }
@@ -57,6 +61,11 @@ static void VKAPI_CALL p_Begin(VkCommandBuffer cb, const VkRenderPassBeginInfo *
 static void VKAPI_CALL p_Begin2(VkCommandBuffer cb, const VkRenderPassBeginInfo *b, const VkSubpassBeginInfo *s) { pass_begin(cb, b); vkCmdBeginRenderPass2(cb, b, s); }
 static void VKAPI_CALL p_End(VkCommandBuffer cb) { vkCmdEndRenderPass(cb); pass_end(cb); }
 static void VKAPI_CALL p_End2(VkCommandBuffer cb, const VkSubpassEndInfo *e) { vkCmdEndRenderPass2(cb, e); pass_end(cb); }
+
+/* a subpass counts as a pass of its own: the depth prepass and the lit pass share one render pass */
+static Kind next_sub(VkCommandBuffer cb) { Kind k = {0}; if (t_pass.f) { k = t_pass.f->p[t_pass.i].k; k.sub++; } pass_end(cb); return k; }
+static void VKAPI_CALL p_Next(VkCommandBuffer cb, VkSubpassContents c) { const Kind k = next_sub(cb); vkCmdNextSubpass(cb, c); if (k.sub) begin_kind(cb, k); }
+static void VKAPI_CALL p_Next2(VkCommandBuffer cb, const VkSubpassBeginInfo *b, const VkSubpassEndInfo *e) { const Kind k = next_sub(cb); vkCmdNextSubpass2(cb, b, e); if (k.sub) begin_kind(cb, k); }
 
 /* draws: secondary command buffers are recorded elsewhere, so the frame's total is kept as well */
 static _Atomic uint64_t g_draws, g_tris, g_indirect, g_dispatches;
@@ -100,6 +109,9 @@ void gpu_device(VkPhysicalDevice pd, VkDevice d) {
   VkPhysicalDeviceProperties p; vkGetPhysicalDeviceProperties(pd, &p); g_period = p.limits.timestampPeriod;
   const VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2 * PASSES, 0 };
   for (int i = 0; i < FRAMES; i++) if (vkCreateQueryPool(d, &qi, NULL, &g_f[i].pool) != VK_SUCCESS) { g_f[i].pool = VK_NULL_HANDLE; debugPrintf("[gpu] no timestamps\n"); } else vkResetQueryPool(d, g_f[i].pool, 0, 2 * PASSES);
+  const VkQueryPoolCreateInfo si = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_PIPELINE_STATISTICS, PASSES,
+    VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT };
+  if (bp_gpu_profile > 1) for (int i = 0; i < FRAMES; i++) { if (vkCreateQueryPool(d, &si, NULL, &g_f[i].stats) != VK_SUCCESS) { g_f[i].stats = VK_NULL_HANDLE; debugPrintf("[gpu] no statistics\n"); } else vkResetQueryPool(d, g_f[i].stats, 0, PASSES); }
   g_dev = d;
 }
 void gpu_frame(void) {                     /* render thread, at present */
@@ -116,9 +128,12 @@ void gpu_frame(void) {                     /* render thread, at present */
     uint32_t k = 0; while (k < g_kinds && memcmp(&g_sum[k].k, &f->p[i].k, sizeof(Kind))) k++;
     if (k == g_kinds) { if (k == KINDS) continue; memset(&g_sum[g_kinds++], 0, sizeof(Sum)); g_sum[k].k = f->p[i].k; }
     g_sum[k].ns += ns; g_sum[k].passes++; g_sum[k].draws += f->p[i].draws; g_sum[k].tris += f->p[i].tris; g_busy += ns;
+    uint64_t c[4];
+    if (f->stats && (f->p[i].k.color || f->p[i].k.depth) && vkGetQueryPoolResults(g_dev, f->stats, i, 1, sizeof c, c, sizeof c, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) == VK_SUCCESS && c[3]) { g_sum[k].vs += c[0]; g_sum[k].clip += c[1]; g_sum[k].ps += c[2]; }
   }
   if (n) { g_span += last > first ? (uint64_t)((double)(last - first) * g_period) : 0; g_frames++; }
   vkResetQueryPool(g_dev, f->pool, 0, 2 * PASSES);   /* from here: in the command stream it would cost a switch to the copy engine per pass */
+  if (f->stats) vkResetQueryPool(g_dev, f->stats, 0, PASSES);
   f->n = 0;
   g_now++;
 }
@@ -137,8 +152,11 @@ static void report(void) {                    /* main thread, every 300 frames; 
     int m = -1; for (uint32_t k = 0; k < g_kinds; k++) if (g_sum[k].passes && (m < 0 || g_sum[k].ns > g_sum[m].ns)) m = (int)k;
     if (m < 0) break;
     const Sum *s = &g_sum[m];
-    debugPrintf("[gpu]   %6.2f ms  %4u x %-4u color %u x%u depth %u samples %u%s: %.1f passes, %.0f draws, %.0f k triangles\n", s->ns / 1e6 / n, s->k.w, s->k.h, s->k.color, s->k.ncolor, s->k.depth, s->k.samples, s->k.color || s->k.depth ? "" : " COMPUTE",
-                (double)s->passes / n, (double)s->draws / n, (double)s->tris / n / 1000);
+    char more[96] = ""; int o = 0;
+    if (s->k.sub) o = snprintf(more, sizeof more, ", subpass %u", s->k.sub);
+    if (s->vs) snprintf(more + o, sizeof more - (size_t)o, ", shaded %.0f k vertices, %.0f k pixels; %.0f k triangles on screen", (double)s->vs / n / 1000, (double)s->ps / n / 1000, (double)s->clip / n / 1000);
+    debugPrintf("[gpu]   %6.2f ms  %4u x %-4u color %u x%u depth %u samples %u%s: %.1f passes, %.0f draws, %.0f k triangles%s\n", s->ns / 1e6 / n, s->k.w, s->k.h, s->k.color, s->k.ncolor, s->k.depth, s->k.samples, s->k.color || s->k.depth ? "" : " COMPUTE",
+                (double)s->passes / n, (double)s->draws / n, (double)s->tris / n / 1000, more);
     g_sum[m].ns = 0; g_sum[m].passes = 0;
   }
   g_kinds = 0; g_span = g_busy = 0; g_frames = 0; g_draws = 0; g_tris = 0; g_indirect = 0; g_dispatches = 0;
@@ -157,6 +175,7 @@ void *gpu_prof_override(const char *name) {
     { "vkCreateRenderPass", p_CreateRenderPass }, { "vkCreateRenderPass2", p_CreateRenderPass2 }, { "vkCreateRenderPass2KHR", p_CreateRenderPass2 },
     { "vkCmdBeginRenderPass", p_Begin }, { "vkCmdBeginRenderPass2", p_Begin2 }, { "vkCmdBeginRenderPass2KHR", p_Begin2 },
     { "vkCmdEndRenderPass", p_End }, { "vkCmdEndRenderPass2", p_End2 }, { "vkCmdEndRenderPass2KHR", p_End2 },
+    { "vkCmdNextSubpass", p_Next }, { "vkCmdNextSubpass2", p_Next2 }, { "vkCmdNextSubpass2KHR", p_Next2 },
     { "vkCmdDraw", p_Draw }, { "vkCmdDrawIndexed", p_DrawIndexed }, { "vkCmdDrawIndirect", p_DrawIndirect },
     { "vkCmdDrawIndexedIndirect", p_DrawIndexedIndirect }, { "vkCmdDispatch", p_Dispatch },
     { "vkQueueSubmit", p_Submit }, { "vkWaitForFences", p_Fences }, { "vkDeviceWaitIdle", p_DeviceIdle }, { "vkQueueWaitIdle", p_QueueIdle },
