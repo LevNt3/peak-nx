@@ -58,6 +58,7 @@ void bp_config_load(void) {
     else if (!strcmp(key, "early_z")) { extern int bp_early_z; bp_early_z = atoi(val); }           /* vk_tweaks.c */
     else if (!strcmp(key, "trim_shaders")) { extern int bp_trim_shaders; bp_trim_shaders = atoi(val); }
     else if (!strcmp(key, "foliage_motion")) { extern int bp_foliage_motion; bp_foliage_motion = atoi(val); }
+    else if (!strcmp(key, "shader_swap")) { extern int bp_shader_swap; bp_shader_swap = atoi(val); }
     else if (!strcmp(key, "keep_zcull")) { extern int bp_keep_zcull; bp_keep_zcull = atoi(val); }
     else debugPrintf("[config] unknown setting \"%s\"\n", key);
   }
