@@ -119,12 +119,15 @@ Key findings from the run:
 - **Airport mirror flicker while moving away from the glass: likely the redraw rate, not proven, not fixed** (handheld, stock clocks, ~20 fps):
   - Test build B (NVK compression hint from 768 KiB up): still flickers while moving, fine standing still.
   - Test build A (redraw every frame within 10 m, every 4th beyond): the player confirmed no flicker moving sideways right
-    next to the mirror, and flicker moving further away. That fits the redraw rate, but distance changes other things too,
-    and the exact distance and the number of redraws in that run are not known yet.
+    next to the mirror, and flicker moving further away. That fits the redraw rate, but distance changes other things too.
+  - The logs (stock clocks; 300-frame averages, no distances): build A drew the mirror in up to 0.7 of the frames, so the
+    every-frame rule ran for at least 160, 80 and 120 frames of three windows. Build B and the run before never went over
+    0.2: they were watched from beyond 6 m at every 4th frame, so there is no close-up comparison at the slow rate.
+    With the mirror in view both ran at 19-22 fps (GPU 38-45 ms).
   - From the scene and the code: the mirror camera draws before the main one, in the same frame. `useCameraRot = 0`, so the
     reflection depends on where the camera is, not on where it looks. Distance is measured from the main camera to the
     nearest point of the glass (15 x 7 m), not to its pivot.
-  - Next test: beyond 10 m, compare every 4th frame with a redraw whenever the camera has moved, in one run.
+  - Next test: compare every 4th frame with a redraw whenever the camera has moved, near and far, in one run.
   - If that still flickers: from about 7 m the 512x256 reflection (PEAK's own texture is 3000x1500, no anti-aliasing here)
     has more detail than the 640x360 picture can show and may shimmer. Less likely, as they should show up close too: the
     mirror's own shadow map, STP following the glass, depth priming in the mirror camera.
