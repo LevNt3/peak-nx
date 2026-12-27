@@ -304,9 +304,14 @@ static int rt_has(uint64_t h) {
   return found;
 }
 
+VkImageUsageFlags vk_tweak_image_usage(const VkImageCreateInfo *);      /* vk_tweaks.c */
+void vk_tweak_image_made(const VkImageCreateInfo *, VkImage, VkImageUsageFlags);
+void *vk_tweaks_override(const char *);
 static VkResult VKAPI_CALL b_CreateImage(VkDevice dev, const VkImageCreateInfo *ci,
                                          const VkAllocationCallbacks *alloc, VkImage *out) {
-  VkResult r = vkCreateImage(dev, ci, alloc, out);
+  VkImageCreateInfo c = *ci; c.usage = vk_tweak_image_usage(ci);
+  VkResult r = vkCreateImage(dev, &c, alloc, out);
+  if (r == VK_SUCCESS) vk_tweak_image_made(ci, *out, c.usage);
   const VkImageUsageFlags comp_use = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                      VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                                      VK_IMAGE_USAGE_STORAGE_BIT;
@@ -405,6 +410,8 @@ static void *override_of(const char *name) {
   for (size_t i = 0; i < sizeof g_over / sizeof g_over[0]; i++)
     if (!strcmp(name, g_over[i].name)) return g_over[i].fn;
   void *gpu_prof_override(const char *);
+  void *t = vk_tweaks_override(name);
+  if (t) return t;
   return gpu_prof_override(name);
 }
 
