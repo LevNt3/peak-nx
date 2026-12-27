@@ -1,11 +1,12 @@
 # True Recompilation Route (Unity IL2CPP → Switch)
 
 Status 2026-12-27. This is the active route; `switch-app/` (the hand-written viewer/reimplementation) is not developed
-further. **It runs and renders on a real Switch.** A self-playing benchmark (`bench = 1`) ran 9,428 frames through Title,
-Airport, and all four island biomes (Beach, Tropics, Alpine, Caldera) and exited cleanly, confirming the `/dev/urandom`
-freeze fix and matching expected visuals with depth priming enabled. The latest changes (`lib/code.apk`, `il2cpp.usym`
-fix, `RenderTuning.cs`, `fps = 1`, `profile = <hz>`, and dormant-by-default `PlayTest.cs`) are built locally and have not
-run on the Switch yet.
+further. **It runs, renders, and plays cleanly on a real Switch.** Both a 9,428-frame self-playing benchmark (`bench = 1`)
+across Airport and all four island biomes and a 6,348-frame (~7.5-minute) manual playtest into the island ran without
+crashes, confirming the `/dev/urandom` fix, `lib/code.apk` + `sync_code_metadata()`, the `il2cpp.usym` fix,
+`RenderTuning.cs`, `fps = 1`, and `profile = 100`. The latest CPU fixes (activating `lib_burst_generated.so` via
+`findLibrary`/`loadLibrary` and skipping the redundant `madvise(MADV_DONTNEED)` before `mprotect(PROT_NONE)`) are built
+locally in `peak-nx-recomp.nro` and have not run on the Switch yet.
 
 ## The idea
 
@@ -63,13 +64,16 @@ differences:
 - **Sky and sounds**: uncompressed cube maps of 1024 and up lose their top level. Long sounds stay compressed in memory.
 - **Interface images**: those without mipmaps, 512 and up (300 if uncompressed), are halved when they are uploaded, for 720p.
 - **Mirror and guidebook**: drawn at 1024x512 and 1200x600 (`Textures.cs`).
-- **Graphics tuning** (`RenderTuning.cs`, `Patcher.cs` — built, not run on Switch yet): forces URP depth priming, sets main
+- **Graphics tuning** (`RenderTuning.cs`, `Patcher.cs` — verified on Switch): forces URP depth priming, sets main
   shadow map resolution to `1536` (was `2048`), skips the "Scary" full-screen pass when its strength is 0 (~2–3 ms),
   throttles the Airport mirror to visible frames (every 2nd frame within 6 m, every 4th further away), and raises Medium
   render scale from `0.4` to `0.5` while keeping STP upscaling and High soft shadows.
-- **Loader fixes**: `ClassLoader.findLibrary("il2cpp.usym")` returns `NULL` and startup deletes any stray
-  `files/il2cpp/il2cpp.usym/base.apk` (fixes a ~6-minute / 1.9 GB copy on first boot after updates; built, not run on
-  Switch yet). `/dev/urandom` reads directly from Horizon RNG instead of a finite file (verified on hardware).
+- **Loader fixes**: `lib/code.apk` overrides code-dependent metadata and `sync_code_metadata()` updates
+  `files/il2cpp/Metadata/global-metadata.dat` at boot (verified on Switch); `ClassLoader.findLibrary("il2cpp.usym")`
+  returns `NULL` and startup deletes any stray `files/il2cpp/il2cpp.usym/base.apk` (verified on Switch); `/dev/urandom`
+  reads directly from Horizon RNG (verified on Switch). Built locally (not run on Switch yet): `findLibrary`/`loadLibrary`
+  wiring so Unity activates `lib_burst_generated.so` (172 Burst jobs), and `engine_patch.c` skipping `madvise(MADV_DONTNEED)`
+  in `Baselib_Memory_SetPageStateEx(NoAccess)` right before `mprotect(PROT_NONE)` unmaps the pages.
 - **Garbage collector**: `patch_gc.py` stops threads through Horizon calls, as signals do not exist there.
 
 Changes to Unity's engine are made in memory at start (`switch-loader/source/engine_patch.c`, each with its reason); the
@@ -93,8 +97,10 @@ Key findings from the run:
 - **Upscaling & shadows**: FSR and linear upscaling looked noticeably blurrier than STP; after depth priming, lowering soft
   shadows saved nothing on Beach (16.07 vs 16.06 ms), so High soft shadows and STP are kept. Shadow map `2048` cost 21 ms
   on Beach vs 7.5 ms at `1024` (`1536` is set in `RenderTuning.cs` and not measured yet).
-- **CPU-bound on the island**: after priming, island biomes (especially Alpine and Caldera) are CPU-bound; the next Switch
-  run enables `profile = 100` to capture a CPU profile.
+- **Manual playtest with `RenderTuning.cs` (`0.5` scale, 1536 shadows, throttled mirror, handheld stock clocks)**:
+  - **Airport**: `16.7–23.3 fps` (`42.9–59.9 ms/f`, avg `20.3 fps` / `49.2 ms/f`; GPU `40.0–46.3 ms`, `UnityMain` 43.5% idle waiting on GPU fences) — **GPU-bound**.
+  - **Island (steady, after lightmap load)**: `10.1–12.3 fps` (`81.3–99.0 ms/f`, avg `11.4 fps` / `87.9 ms/f`; GPU `63.6–80.7 ms` avg `70.8 ms`, `UnityMain` 18.8% fence wait / ~71 ms active CPU) — **co-bottlenecked by both CPU and GPU**.
+  - The 91,163-sample CPU profile proved two zero-quality-loss CPU bugs: `lib_burst_generated.so` had 0 samples (`findLibrary("_burst_generated")` returned `""`), and `Baselib_Memory_SetPageStateEx` spent 1.7% of `UnityMain` zeroing pages in `madvise_fake` right before `mprotect(PROT_NONE)` unmapped them.
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 
@@ -106,9 +112,8 @@ Key findings from the run:
 
 ## Still unverified
 
-1. **Latest build on hardware**: `lib/code.apk`, the `il2cpp.usym` fix, `RenderTuning.cs` (including 1536 shadows and Medium
-   0.5 scale), and `profile = 100` CPU sampling.
-2. **Island CPU bottlenecks** and potential foliage motion-vector pass removal (3–22 ms; visual impact untested).
+1. **Latest loader build on hardware**: `lib_burst_generated.so` activation and skipping redundant `madvise(MADV_DONTNEED)` on decommit.
+2. **Optional GPU/quality trade-offs (not applied)**: dropping foliage from the Motion Vectors pass (`2.4–8.4 ms` GPU on the island; visual impact under STP untested) or lowering shadow map `1536 → 1024`.
 3. **Hardware lifecycle**: HOME menu, sleep, docking, longer play sessions, and shader caches for other level bundles.
 
 ## Console versions
