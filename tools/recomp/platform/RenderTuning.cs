@@ -31,7 +31,26 @@ namespace PeakNx
 
         void OnEnable() => SceneManager.sceneLoaded += OnSceneLoaded;
         void OnDisable() => SceneManager.sceneLoaded -= OnSceneLoaded;
-        static void OnSceneLoaded(Scene s, LoadSceneMode m) => SyncDecals();
+        static void OnSceneLoaded(Scene s, LoadSceneMode m) { SyncDecals(); StaticMotion(); }
+
+        // A material whose motion vector pass is switched on is drawn in that pass even when the object stands still. Unity's
+        // editor therefore switches it off in all of its own materials ("regressing MV perf", MaterialPostprocessor.cs);
+        // moving and animated objects are drawn anyway. PEAK's own shaders were missed: their
+        // still objects go through the pass once more, only to write the camera's motion that is there already.
+        // Two shaders are left alone: their pass writes the lit colour instead of motion, on a PC too (Trial: foliage).
+        internal static bool AllMotion;
+        static void StaticMotion()
+        {
+            int n = 0;
+            foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
+            {
+                if (m.shader == null || !m.GetShaderPassEnabled("MotionVectors")) continue;
+                if (!AllMotion && (m.shader.name == "GD/FoliageGD" || m.shader.name == "W/Peak_Rope")) continue;
+                m.SetShaderPassEnabled("MotionVectors", false);
+                n++;
+            }
+            if (n > 0) Debug.Log($"[peak-nx] {n} materials no longer draw motion vectors of things that stand still");
+        }
 
         void Update()
         {
@@ -142,7 +161,7 @@ namespace PeakNx
         }
     }
 
-    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr
+    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr foliage=1
     // Experiments that change the picture. Nothing here is on by default.
     static class Trial
     {
@@ -162,6 +181,7 @@ namespace PeakNx
                 float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float n);
                 if (key == "lod" && n >= 0.2f && n <= 2) lod = n;
                 else if (key == "occlusion") occlusion = n > 0;
+                else if (key == "foliage") RenderTuning.AllMotion = n > 0;
                 else if (key == "cascades" && n >= 1 && n <= 4) cascades = (int)n;
                 else if (key == "shadow" && n >= 512 && n <= 2048) shadow = (int)n;
                 else if (key == "small" && n >= 0 && n <= 5) small = n;
