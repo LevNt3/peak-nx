@@ -2,7 +2,7 @@
 """Where the console's CPU time goes, from the loader's sampler (config.txt: profile = 100, switch-loader/source/sdt_prof.c).
 
 usage: prof.py <folder with prof.bin and prof.map> [--from S] [--to S] [--thread 0] [--top 40] [--under NAME]
-Needs the symbols of the same build: scratch/recomp/out/arm64-v8a/libil2cpp.sym.so and switch-loader/peak-nx-recomp.elf.
+Needs the symbols of the same build: libil2cpp.sym.so and peak-nx-recomp.elf in the folder, else those of the last build.
 self: the thread was in this function. total: in it or in something it called. --under counts only samples below NAME.
 """
 import argparse, bisect, collections, functools, struct, subprocess
@@ -28,7 +28,8 @@ def symbols(f: Path):
 
 
 info = dict(l.split(" ", 1) for l in (a.dir / "prof.map").read_text().splitlines() if " " in l)
-nro = symbols(ROOT / "switch-loader/peak-nx-recomp.elf")
+own = lambda f: a.dir / f.name if (a.dir / f.name).exists() else f
+nro = symbols(own(ROOT / "switch-loader/peak-nx-recomp.elf"))
 slide = int(info["nro_anchor"], 16) - nro[0][nro[1].index("sdt_prof_anchor")]
 mods = [("nro", slide, 1 << 28, nro)]
 for name, f in (("libunity", WORK / "android/Variations/il2cpp/Release/Symbols/arm64-v8a/libunity.sym.so"),
@@ -37,7 +38,7 @@ for name, f in (("libunity", WORK / "android/Variations/il2cpp/Release/Symbols/a
     if name not in info:
         continue
     base, size = (int(x, 16) for x in info[name].split())
-    mods.append((name, base, size, symbols(f)))
+    mods.append((name, base, size, symbols(own(f))))
 
 
 @functools.cache
