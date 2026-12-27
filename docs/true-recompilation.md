@@ -64,10 +64,15 @@ differences:
 - **Sky and sounds**: uncompressed cube maps of 1024 and up lose their top level. Long sounds stay compressed in memory.
 - **Interface images**: those without mipmaps, 512 and up (300 if uncompressed), are halved when they are uploaded, for 720p.
 - **Mirror and guidebook**: drawn at 1024x512 and 1200x600 (`Textures.cs`).
-- **Graphics tuning** (`RenderTuning.cs`, `Patcher.cs` — verified on Switch): forces URP depth priming, sets main
+- **Graphics tuning** (`RenderTuning.cs`, `Patcher.cs`): verified on Switch — forces URP depth priming, sets main
   shadow map resolution to `1536` (was `2048`), skips the "Scary" full-screen pass when its strength is 0 (~2–3 ms),
   throttles the Airport mirror to visible frames (every 2nd frame within 6 m, every 4th further away), and raises Medium
-  render scale from `0.4` to `0.5` while keeping STP upscaling and High soft shadows.
+  render scale from `0.4` to `0.5` while keeping STP upscaling and High soft shadows. Built locally (not run on Switch
+  yet, zero visual loss): sets `Shader Graphs_FogFeature` `requirements` from `-1` (Depth|Normal|Color|Motion) to
+  `Depth` only, gates `DecalRendererFeature` on demand when active `DecalProjector`s exist (clearing `_DBUFFER_MRT1/2/3`
+  so 0-decal scenes switch the `7.1–9.0 ms` `DepthNormals` prepass to `DepthOnly` and drop the 3-texture DBuffer fetches
+  in the `12.6 ms` main pass), and sets `depthAttachmentFormat = Depth_32` (`D32_SFLOAT`, 4 B/px vs 8 B/px uncompressed
+  `D32_SFLOAT_S8_UINT`; 0 non-UI stencil shaders).
 - **Loader fixes**: `lib/code.apk` overrides code-dependent metadata and `sync_code_metadata()` updates
   `files/il2cpp/Metadata/global-metadata.dat` at boot (verified on Switch); `ClassLoader.findLibrary("il2cpp.usym")`
   returns `NULL` and startup deletes any stray `files/il2cpp/il2cpp.usym/base.apk` (verified on Switch); `/dev/urandom`
@@ -75,7 +80,9 @@ differences:
   `Baselib_Memory_SetPageStateEx(NoAccess)` right before `mprotect(PROT_NONE)` unmaps the pages (verified on Switch:
   `madvise_fake` dropped from `1.8%` to `0.0%`). Built locally (not run on Switch yet): `UnityPlayer.loadLibrary`
   handled before `unity_owns_class` in `jni_fake.c:dispatch_int` so `DVMLoadLibrary` completes and activates
-  `lib_burst_generated.so` (172 Burst jobs).
+  `lib_burst_generated.so` (172 Burst jobs); `sdt_vulkan.c` promotes `512 KiB..1 MiB` private 2D render targets to
+  `prefersDedicatedAllocation = VK_TRUE` so NVK binds Maxwell lossless hardware compression (`C32_2C` / `ZF32_2CZ`) on
+  `640×360` render targets (`960 KiB`, previously below NVK's `1 MiB` threshold).
 - **Garbage collector**: `patch_gc.py` stops threads through Horizon calls, as signals do not exist there.
 
 Changes to Unity's engine are made in memory at start (`switch-loader/source/engine_patch.c`, each with its reason); the
@@ -120,7 +127,7 @@ Key findings from the run:
 
 ## Still unverified
 
-1. **Latest loader build on hardware**: `UnityPlayer.loadLibrary` fix in `jni_fake.c:dispatch_int` to activate `lib_burst_generated.so`.
+1. **Latest build on hardware**: `UnityPlayer.loadLibrary` Burst fix (already copied to Switch), plus the three new zero-visual-loss GPU commits (`sdt_vulkan.c` `512 KiB..1 MiB` Maxwell RT compression, `RenderTuning.cs` `DepthNormals → DepthOnly` + on-demand DBuffer decals, and `D32_SFLOAT` depth attachment).
 2. **Optional GPU/quality trade-offs (not applied)**: skipping foliage from the Motion Vectors pass (`2.4 ms` steady mountain / `5.1–7.4 ms` dense foliage GPU pass total) or lowering shadow map `1536 → 1024` (`6.4–10.5 ms` GPU pass at `1536`).
 3. **Hardware lifecycle**: HOME menu, sleep, docking, longer play sessions, and shader caches for other level bundles.
 
