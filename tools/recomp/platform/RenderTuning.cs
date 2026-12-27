@@ -5,6 +5,7 @@ using System.Reflection;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
+using UnityEngine.SceneManagement;
 
 namespace PeakNx
 {
@@ -15,6 +16,7 @@ namespace PeakNx
         static UniversalRenderPipelineAsset done;
         static ScriptableRendererFeature scary;
         static Material scaryMaterial;
+        static DecalRendererFeature decal;
 
         public static void Boot()
         {
@@ -23,6 +25,10 @@ namespace PeakNx
             g.AddComponent<RenderTuning>();
             if (Environment.GetEnvironmentVariable("PEAKNX_FPS") != null) g.AddComponent<FpsCounter>();
         }
+
+        void OnEnable() => SceneManager.sceneLoaded += OnSceneLoaded;
+        void OnDisable() => SceneManager.sceneLoaded -= OnSceneLoaded;
+        static void OnSceneLoaded(Scene s, LoadSceneMode m) => SyncDecals();
 
         void Update()
         {
@@ -38,6 +44,22 @@ namespace PeakNx
                 bool on = scaryMaterial.GetFloat(Strength) > 0.001f;
                 if (scary.isActive != on) scary.SetActive(on);
             }
+            if (decal != null && (Time.frameCount % 30) == 0) SyncDecals();
+        }
+
+        static void SyncDecals()
+        {
+            if (decal == null) return;
+            // DBuffer decals force DepthNormals (7-9 ms), clear 3 MRTs, and enable _DBUFFER_MRT3 on every opaque shader
+            // even when 0 DecalProjectors exist. Enable DecalRendererFeature only while a DecalProjector is active.
+            bool on = FindAnyObjectByType<DecalProjector>() != null;
+            if (decal.isActive != on) decal.SetActive(on);
+            if (!on)
+            {
+                Shader.DisableKeyword("_DBUFFER_MRT1");
+                Shader.DisableKeyword("_DBUFFER_MRT2");
+                Shader.DisableKeyword("_DBUFFER_MRT3");
+            }
         }
 
         static void Apply(UniversalRenderPipelineAsset urp)
@@ -46,16 +68,34 @@ namespace PeakNx
             // beach's main pass from 119 to 16 ms.
             var renderer = (UniversalRendererData)urp.rendererDataList[0];
             renderer.depthPrimingMode = DepthPrimingMode.Forced;
+            string fogReq = "not found";
             foreach (var f in renderer.rendererFeatures)
-                if (f is FullScreenPassRendererFeature { passMaterial: not null } full && full.passMaterial.name.StartsWith("M_VFX_Scary"))
+            {
+                if (f is FullScreenPassRendererFeature { passMaterial: not null } full)
                 {
-                    scary = full;
-                    scaryMaterial = full.passMaterial;
+                    if (full.passMaterial.name.StartsWith("M_VFX_Scary"))
+                    {
+                        scary = full;
+                        scaryMaterial = full.passMaterial;
+                    }
+                    else if (full.passMaterial.name.Contains("FogFeature"))
+                    {
+                        // Shader Graphs/FogFeature only reads _CameraDepthTexture, but the asset sets requirements = -1
+                        // (Depth|Normal|Color|Motion), forcing the full DepthNormals prepass for nothing.
+                        full.requirements = ScriptableRenderPassInput.Depth;
+                        fogReq = full.requirements.ToString();
+                    }
                 }
+                else if (f is DecalRendererFeature d)
+                {
+                    decal = d;
+                }
+            }
+            SyncDecals();
             // 2048 costs 21 ms on the beach, 1024 7.5 ms.
             typeof(UniversalRenderPipelineAsset).GetField("m_MainLightShadowmapResolution", BindingFlags.Instance | BindingFlags.NonPublic)
                 .SetValue(urp, (UnityEngine.Rendering.Universal.ShadowResolution)1536);
-            Debug.Log($"[peak-nx] graphics set: depth priming, shadow map {urp.mainLightShadowmapResolution}, scary effect {(scary != null ? "on demand" : "not found")}");
+            Debug.Log($"[peak-nx] graphics set: depth priming, shadow map {urp.mainLightShadowmapResolution}, scary {(scary != null ? "on demand" : "not found")}, fog req {fogReq}, decals {(decal != null ? (decal.isActive ? "on" : "on demand (0)") : "not found")}");
         }
 
         // Mirror.LateUpdate (Airport) calls this first. The mirror draws the room a second time, 11 ms a frame:
