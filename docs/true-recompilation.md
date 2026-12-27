@@ -142,8 +142,10 @@ Key findings from the run:
 ## Island pass (December 2026, not run on Switch yet)
 
 Where the time goes, measured on the console before these changes (overclocked, facing the mountain, 640x360 to 720p).
-The GPU needs 48-61 ms, the game thread about 30 ms, so the GPU sets the speed (16-17 fps). Turned away, the GPU needs
-28 ms and the CPU still 30, so the CPU is the next limit, near 30 fps.
+The GPU needs 48-61 ms, the game thread about 30 ms, so the GPU sets the speed (16-17 fps). Turned away it is still the
+GPU: 28 ms, against 22.5 ms of work on the game thread (71 % of a 31.6 ms frame; it waits for the GPU in the rest). So the
+CPU's limit there is about 44 fps, not 30 as written here before. At the mountain the game thread does more per frame
+because each longer frame holds more physics steps.
 
 | Pass (best mountain window, 48.4 ms) | ms | Draws | Triangles |
 | --- | ---: | ---: | ---: |
@@ -161,7 +163,11 @@ On by default, meant to leave the picture as it is:
 | `trim_shaders`: depth-only and shadow shaders lose the colour work whose result is thrown away (foliage shadow shader 1562 to 353 instructions) | shadow map about 9 to 4 ms; prepass less |
 | Objects that stand still skip the motion vector pass. Unity works out the same motion from depth; checked in all 87 shaders with this pass: none adds motion of its own (wind included). `GD/FoliageGD` and `W/Peak_Rope` stay, as PEAK's pass for them writes a colour instead of a motion | most of the pass outside foliage |
 | `early_z` for motion vector pipelines that do not write depth | small |
-| Decals report themselves; our own search took ~30 ms of the game thread every 30 frames | fewer regular hitches, not a higher average |
+| Decals report themselves; our own search took ~30 ms of the game thread every 30 frames | fewer regular hitches; 0.8 ms per frame on average |
+| The driver's "how much memory is free" is counted (`heap_count.h`), no longer found by walking the heap: 27-40 ms on the render thread every 5 seconds, with the heap locked | the other regular hitch gone |
+
+Those two were the only hitches that came back regularly in 172 s of Island profile: 81 and 28 of 30 ms or more. A garbage
+collection stopped the game once, for 40 ms.
 
 These add up to maybe 5-10 ms of 48-61 at the mountain, if the projections hold. That is about 2-4 fps.
 
@@ -174,8 +180,19 @@ Looked at and closed: soft shadow quality, probe blending and small lights (0-2 
 (NVK drops them), image compression (already on), bounds checks in the driver, compiler flags (`-O2` for Cortex-A57 already;
 no stack trace code), scene searches in the game's own code (none per frame).
 
+Also looked at for the CPU, turned away, per frame: garbage collection 0.2 ms, allocation 0.04, logging 0, the fps display and
+other IMGUI 0.14, the largest single C# entry point 0.6 (the render pipeline). Physics 3.8 ms, animation 2.1, transform
+tracking 1.4, sound 1.0 are Unity's own. Letting resting animators sleep (about 540 in a level, most of them closed luggage,
+used spikes and mushrooms) is not worth the risk: 45 on the Beach cost about 0.1 ms more than 20 in the Airport.
+
+Objects standing still, checked again: the engine draws a moving or skinned object in the motion pass even when its material
+has the pass off (`FindPasses`, `NodeHasMotion` in libunity), and the GPU Resident Drawer keeps a "moved" flag per object, set
+before the same frame is drawn, and regroups objects when a material changes. So shared materials, characters and carried
+items keep their real motion. PEAK's nine particle effects and few meshes set to "no motion" are transparent and never were in
+this pass. `tools/recomp/check_motion.py` repeats the check after a PEAK update.
+
 Still open: whether the main pass is limited by vertices or by tiny triangles (`gpu_profile = 2` tells), shadow map update
-rate, the heat haze's colour copy (~0.5 ms), physics and animation on the CPU (~7 % each).
+rate, the heat haze's colour copy (~0.5 ms).
 
 Test plan, always at the same mountain spot, 30 s each, with `fps = 1`, `profile = 100`, `gpu_profile = 1`:
 
