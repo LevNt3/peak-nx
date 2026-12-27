@@ -1411,15 +1411,6 @@ static juint act_int(const FakeID *id, va_list va) {
   // path parses getProperty()'s "48000"/"64" results through these. The old
   // act_int fall-through returned 0 -> framesPerBuffer parsed to 0 -> FMOD's
   // OpenSL output init failed with "Error initializing output device" (60).
-  if (!strcmp(id->name, "loadLibrary")) {
-    const char *lib = first_string_arg(id->sig, va);
-    if (lib && strstr(lib, "burst_generated")) {
-      extern so_module burst_mod;
-      const int ok = burst_mod.load_virtbase != NULL;
-      debugPrintf("[burst] loadLibrary(%s) -> %d\n", lib, ok);
-      return (juint)ok;
-    }
-  }
   if (name_has(id->name, "parseInt") || name_has(id->name, "parseLong")) {
     const char *s = first_string_arg(id->sig, va);
     juint v = (juint)(s ? strtol(s, NULL, 10) : 0);
@@ -1797,11 +1788,21 @@ static juint dispatch_int(void *recv, const FakeID *id, va_list va) {
    * class. Route on the receiver tag (mirrors the FakeString case above), or
    * touch getters silently fall through to act_int and return 0. */
   if (input_owns_recv(recv)) return input_dispatch_int(recv, id, va);
-  /* Keyboard calls BEFORE the ownership check: UnityPlayer belongs to unity_jni.c,
-   * whose dispatch swallowed showSoftInput as a no-op (the tenth hardware run: no
-   * [kbd] line at all). */
+  /* Keyboard and UnityPlayer.loadLibrary BEFORE the ownership check: UnityPlayer belongs to unity_jni.c,
+   * whose unity_dispatch_int swallowed both (returning 0 for loadLibrary, which stopped Burst loading). */
   if (is_editbox_show(id->name)) { editbox_mark_engine_driven(); kbd_request(id, va); return 1; }
   if (is_editbox_close(id->name)) { editbox_close(); return 1; }
+  if (!strcmp(id->name, "loadLibrary")) {
+    va_list c; va_copy(c, va);
+    const char *lib = first_string_arg(id->sig, c);
+    va_end(c);
+    if (lib && strstr(lib, "burst_generated")) {
+      extern so_module burst_mod;
+      const int ok = burst_mod.load_virtbase != NULL;
+      debugPrintf("[burst] loadLibrary(%s) -> %d\n", lib, ok);
+      return (juint)ok;
+    }
+  }
   if (unity_owns_class(id->cls) || unity_owns_recv(recv)) return unity_dispatch_int(recv, id, va);
   if (input_owns_class(id->cls)) return input_dispatch_int(recv, id, va);
   return act_int(id, va);
