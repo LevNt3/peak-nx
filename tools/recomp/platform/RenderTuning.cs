@@ -17,11 +17,13 @@ namespace PeakNx
         static ScriptableRendererFeature scary;
         static Material scaryMaterial;
         static DecalRendererFeature decal;
+        static int decals = -1;                 // active decal projectors; -1: cannot be counted, search for them
 
         public static void Boot()
         {
             var g = new GameObject("PeakNx.RenderTuning");
             DontDestroyOnLoad(g);
+            CountDecals();
             g.AddComponent<RenderTuning>();
             if (Environment.GetEnvironmentVariable("PEAKNX_FPS") != null) g.AddComponent<FpsCounter>();
         }
@@ -44,15 +46,33 @@ namespace PeakNx
                 bool on = scaryMaterial.GetFloat(Strength) > 0.001f;
                 if (scary.isActive != on) scary.SetActive(on);
             }
-            if (decal != null && (Time.frameCount % 30) == 0) SyncDecals();
+            if (decal != null && (decals >= 0 ? decal.isActive != decals > 0 : Time.frameCount % 30 == 0)) SyncDecals();
         }
+
+        // Searching the scene for a decal took 30 ms on the Island, every 30 frames. The projectors report themselves,
+        // to code inside the render pipeline only.
+        static void CountDecals()
+        {
+            try
+            {
+                const BindingFlags all = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                var type = typeof(DecalProjector).GetNestedType("DecalProjectorAction", all);
+                foreach (var (on, handler) in new[] { ("onDecalAdd", nameof(DecalAdded)), ("onDecalRemove", nameof(DecalRemoved)) })
+                    typeof(DecalProjector).GetEvent(on, all).GetAddMethod(true).Invoke(null, new object[] { Delegate.CreateDelegate(type, typeof(RenderTuning).GetMethod(handler, all)) });
+                decals = 0;
+                foreach (var d in FindObjectsByType<DecalProjector>(FindObjectsSortMode.None)) if (d.isActiveAndEnabled) decals++;
+            }
+            catch (Exception e) { decals = -1; Debug.Log("[peak-nx] decals cannot be counted: " + e.Message); }
+        }
+        static void DecalAdded(DecalProjector d) => decals++;
+        static void DecalRemoved(DecalProjector d) => decals--;
 
         static void SyncDecals()
         {
             if (decal == null) return;
             // DBuffer decals force DepthNormals (7-9 ms), clear 3 MRTs, and enable _DBUFFER_MRT3 on every opaque shader
             // even when 0 DecalProjectors exist. Enable DecalRendererFeature only while a DecalProjector is active.
-            bool on = FindAnyObjectByType<DecalProjector>() != null;
+            bool on = decals >= 0 ? decals > 0 : FindAnyObjectByType<DecalProjector>() != null;
             if (decal.isActive != on) decal.SetActive(on);
             if (!on)
             {
@@ -97,10 +117,13 @@ namespace PeakNx
             }
             SyncDecals();
             // 2048 costs 21 ms on the beach, 1024 7.5 ms.
-            typeof(UniversalRenderPipelineAsset).GetField("m_MainLightShadowmapResolution", BindingFlags.Instance | BindingFlags.NonPublic)
-                .SetValue(urp, (UnityEngine.Rendering.Universal.ShadowResolution)1536);
+            ShadowMap(urp, 1536);
             Debug.Log($"[peak-nx] graphics set: depth priming ({renderer.depthAttachmentFormat}), shadow map {urp.mainLightShadowmapResolution}, scary {(scary != null ? "on demand" : "not found")}, fog req {fogReq}, decals {(decal != null ? (decal.isActive ? "on" : "on demand (0)") : "not found")}");
         }
+
+        internal static void ShadowMap(UniversalRenderPipelineAsset urp, int size) =>
+            typeof(UniversalRenderPipelineAsset).GetField("m_MainLightShadowmapResolution", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(urp, (UnityEngine.Rendering.Universal.ShadowResolution)size);
 
         // Mirror.LateUpdate (Airport) calls this first. The mirror draws the room a second time, 11 ms a frame:
         // only while it is in view, every second frame up close and every fourth further away.
