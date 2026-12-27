@@ -1,9 +1,10 @@
 // Test-only driver: plays PEAK's real menus and a run with a virtual gamepad and saves screenshots.
+// Asleep unless config.txt has bench = 1 or env.txt has PLAYTEST=1 or TOUR=<level>, so a test build can also be played.
 using System; using System.Collections; using System.IO; using System.Linq; using UnityEngine; using UnityEngine.InputSystem; using UnityEngine.InputSystem.LowLevel; using UnityEngine.Profiling; using UnityEngine.SceneManagement; using UnityEngine.UI; using Zorro.Core;
 public class PlayTest : MonoBehaviour {
   static string Out => Environment.GetEnvironmentVariable("PROBE_OUT") ?? Application.persistentDataPath;
   [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-  public static void Boot(){ var g=new GameObject("PlayTest"); DontDestroyOnLoad(g); g.AddComponent<PlayTest>(); }
+  public static void Boot(){ if(Tour==null&&!Bench&&Environment.GetEnvironmentVariable("PLAYTEST")==null) return; var g=new GameObject("PlayTest"); DontDestroyOnLoad(g); g.AddComponent<PlayTest>(); }
   static void L(string s)=>Debug.Log("[PLAY] "+s);
   int errors; Gamepad pad; GamepadState st;
   void Awake(){ Application.logMessageReceived+=(m,t,k)=>{ if(k==LogType.Exception){ errors++; if(errors<60) L("EXC "+m.Split('\n')[0]+" @ "+(t??"").Split('\n').FirstOrDefault()); } }; }
