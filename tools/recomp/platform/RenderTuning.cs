@@ -68,6 +68,10 @@ namespace PeakNx
             // beach's main pass from 119 to 16 ms.
             var renderer = (UniversalRendererData)urp.rendererDataList[0];
             renderer.depthPrimingMode = DepthPrimingMode.Forced;
+            // PEAK uses no stencil on the main 3D camera (0 non-UI stencil shaders, BlueNoise LOD crossfade).
+            // D32_SFLOAT keeps identical 32-bit float reversed-Z precision at half the bandwidth (4 vs 8 B/px)
+            // and avoids NVK's stencil_copy_temp so hardware depth compression (ZF32_2CZ) activates.
+            renderer.depthAttachmentFormat = DepthFormat.Depth_32;
             string fogReq = "not found";
             foreach (var f in renderer.rendererFeatures)
             {
@@ -95,7 +99,7 @@ namespace PeakNx
             // 2048 costs 21 ms on the beach, 1024 7.5 ms.
             typeof(UniversalRenderPipelineAsset).GetField("m_MainLightShadowmapResolution", BindingFlags.Instance | BindingFlags.NonPublic)
                 .SetValue(urp, (UnityEngine.Rendering.Universal.ShadowResolution)1536);
-            Debug.Log($"[peak-nx] graphics set: depth priming, shadow map {urp.mainLightShadowmapResolution}, scary {(scary != null ? "on demand" : "not found")}, fog req {fogReq}, decals {(decal != null ? (decal.isActive ? "on" : "on demand (0)") : "not found")}");
+            Debug.Log($"[peak-nx] graphics set: depth priming ({renderer.depthAttachmentFormat}), shadow map {urp.mainLightShadowmapResolution}, scary {(scary != null ? "on demand" : "not found")}, fog req {fogReq}, decals {(decal != null ? (decal.isActive ? "on" : "on demand (0)") : "not found")}");
         }
 
         // Mirror.LateUpdate (Airport) calls this first. The mirror draws the room a second time, 11 ms a frame:
