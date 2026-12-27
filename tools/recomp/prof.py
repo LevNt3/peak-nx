@@ -27,27 +27,84 @@ def symbols(f: Path):
     return [v for v, _ in rows], [n for _, n in rows]
 
 
+def caller(f: Path):
+    """What the instruction at an address calls: the target of a BL, 0 for a call through a register, None for no call."""
+    d = f.read_bytes()
+    phoff, n = struct.unpack_from("<Q", d, 32)[0], struct.unpack_from("<H", d, 56)[0]
+    seg = [struct.unpack_from("<IIQQQQ", d, phoff + 56 * i) for i in range(n)]
+    code = [(va, va + size, off) for t, flags, off, va, _, size in seg if t == 1 and flags & 1]
+
+    def call(at: int):
+        for lo, hi, off in code:
+            if lo <= at < hi - 3:
+                i = struct.unpack_from("<I", d, off + at - lo)[0]
+                if i >> 26 == 0x25:
+                    return at + ((i & 0x3FFFFFF ^ 0x2000000) - 0x2000000) * 4
+                return 0 if i & 0xFFFFFC1F == 0xD63F0000 else None
+        return None
+    return call
+
+
 info = dict(l.split(" ", 1) for l in (a.dir / "prof.map").read_text().splitlines() if " " in l)
 own = lambda f: a.dir / f.name if (a.dir / f.name).exists() else f
 nro = symbols(own(ROOT / "switch-loader/peak-nx-recomp.elf"))
 slide = int(info["nro_anchor"], 16) - nro[0][nro[1].index("sdt_prof_anchor")]
-mods = [("nro", slide, 1 << 28, nro)]
+mods = [("nro", slide, 1 << 28, nro, lambda at: 0)]
 for name, f in (("libunity", WORK / "android/Variations/il2cpp/Release/Symbols/arm64-v8a/libunity.sym.so"),
                 ("libil2cpp", WORK / "out/arm64-v8a/libil2cpp.sym.so"),
                 ("libburst", WORK / "out/arm64-v8a/lib_burst_generated.so")):
     if name not in info:
         continue
     base, size = (int(x, 16) for x in info[name].split())
-    mods.append((name, base, size, symbols(own(f))))
+    so = own(f.with_name(f.name.replace(".sym.so", ".so")))
+    if not so.exists():
+        so = WORK / "out/arm64-v8a" / so.name
+    mods.append((name, base, size, symbols(own(f)), caller(so)))
 
 
 @functools.cache
 def name(pc: int) -> str:
-    for mod, base, size, (at, names) in mods:
+    for mod, base, size, (at, names), _ in mods:
         if base <= pc < base + size:
             i = bisect.bisect_right(at, pc - base) - 1
             return f"{names[i][:110] if i >= 0 else '?'} [{mod}]"
     return "outside the modules"
+
+
+@functools.cache
+def start(pc: int) -> int:
+    """Where the function around this address begins."""
+    for _, base, size, (at, _), _ in mods:
+        if base <= pc < base + size:
+            i = bisect.bisect_right(at, pc - base) - 1
+            return base + at[i] if i >= 0 else 0
+    return 0
+
+
+@functools.cache
+def target(pc: int):
+    for _, base, size, _, call in mods:
+        if base <= pc < base + size:
+            t = call(pc - 4 - base)
+            return t and base + t
+    return None
+
+
+def chain_of(pcs) -> list:
+    """The sampler scans the stack, so besides the callers it picks up data, and return addresses that finished calls
+    left behind. A caller has a call in front of the address, and it calls the function below it. Calls through a
+    register can go anywhere: they count when no direct call fits. Anything after the last fit is dropped."""
+    out, rest = [name(pcs[0])], [p for p in pcs[1:] if p and target(p) is not None]
+    here = start(pcs[0])
+    while rest:
+        i = next((i for i, p in enumerate(rest) if target(p) == here), None)
+        if i is None:
+            i = next((i for i, p in enumerate(rest) if target(p) == 0), None)
+        if i is None:
+            break
+        out.append(name(rest[i] - 4))
+        here, rest = start(rest[i] - 4), rest[i + 1:]
+    return out
 
 
 depth = int(info["depth"])
@@ -57,7 +114,7 @@ self_, total, n = collections.Counter(), collections.Counter(), 0
 for thread, ms, *pcs in rec.iter_unpack(blob[:len(blob) // rec.size * rec.size]):
     if thread != a.thread or not a.t0 <= ms / 1000 <= a.t1:
         continue
-    chain = [name(p - (i > 0) * 4) for i, p in enumerate(pcs) if p]     # callers: the call, not the return address
+    chain = chain_of(pcs)
     if not chain or a.under and not any(a.under in c for c in chain):
         continue
     n += 1
