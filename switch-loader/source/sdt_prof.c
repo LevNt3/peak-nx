@@ -25,7 +25,7 @@
 int diag_sample_named(const char *name, uint64_t out[4]);
 int diag_sample_named_n(const char *name, uint64_t *out, int n);
 #define DEPTH 16
-extern so_module main_mod, unity_mod, il2cpp_mod;
+extern so_module main_mod, unity_mod, il2cpp_mod, burst_mod;
 
 typedef struct { uint32_t thread, ms;   /* since the sampler started */ uint64_t a[DEPTH]; } Sample;
 #define CAP 8192
@@ -97,6 +97,8 @@ void sdt_prof_start(void) {
     fprintf(f, "libmain %llx %llx\n", (unsigned long long)(uintptr_t)main_mod.load_virtbase, (unsigned long long)main_mod.load_size);
     fprintf(f, "libunity %llx %llx\n", (unsigned long long)(uintptr_t)unity_mod.load_virtbase, (unsigned long long)unity_mod.load_size);
     fprintf(f, "libil2cpp %llx %llx\n", (unsigned long long)(uintptr_t)il2cpp_mod.load_virtbase, (unsigned long long)il2cpp_mod.load_size);
+    if (burst_mod.load_virtbase)
+      fprintf(f, "libburst %llx %llx\n", (unsigned long long)(uintptr_t)burst_mod.load_virtbase, (unsigned long long)burst_mod.load_size);
     fclose(f);
   }
   /* above the engine's threads, so a busy core cannot starve the sampler; on core 2 */

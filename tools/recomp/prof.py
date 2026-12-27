@@ -32,7 +32,10 @@ nro = symbols(ROOT / "switch-loader/peak-nx-recomp.elf")
 slide = int(info["nro_anchor"], 16) - nro[0][nro[1].index("sdt_prof_anchor")]
 mods = [("nro", slide, 1 << 28, nro)]
 for name, f in (("libunity", WORK / "android/Variations/il2cpp/Release/Symbols/arm64-v8a/libunity.sym.so"),
-                ("libil2cpp", WORK / "out/arm64-v8a/libil2cpp.sym.so")):
+                ("libil2cpp", WORK / "out/arm64-v8a/libil2cpp.sym.so"),
+                ("libburst", WORK / "out/arm64-v8a/lib_burst_generated.so")):
+    if name not in info:
+        continue
     base, size = (int(x, 16) for x in info[name].split())
     mods.append((name, base, size, symbols(f)))
 

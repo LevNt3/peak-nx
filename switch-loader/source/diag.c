@@ -909,16 +909,17 @@ int diag_sample_named_n(const char *name, uint64_t *out, int n) {
        * after a step or two. Fill the remaining slots with words on the stack
        * that point into the engine: return addresses, nearest first (and now
        * and then one left behind by an earlier call). */
-      extern so_module unity_mod, il2cpp_mod;
+      extern so_module unity_mod, il2cpp_mod, burst_mod;
       const uint64_t ilo = (uint64_t)(uintptr_t)il2cpp_mod.load_virtbase, ihi = ilo + il2cpp_mod.load_size;
       const uint64_t ulo = (uint64_t)(uintptr_t)unity_mod.load_virtbase, uhi = ulo + unity_mod.load_size;
+      const uint64_t blo = (uint64_t)(uintptr_t)burst_mod.load_virtbase, bhi = blo + burst_mod.load_size;
       MemoryInfo mi; u32 pi;
       if (used < n && ulo && R_SUCCEEDED(svcQueryMemory(&mi, &pi, sp)) && (mi.perm & Perm_R)) {
         const uint64_t top = mi.addr + mi.size;
         const uint64_t *w = (const uint64_t *)(uintptr_t)((sp + 7) & ~7ull);
         for (int i = 0; i < 1024 && used < n && (uint64_t)(uintptr_t)(w + i + 1) <= top; i++) {
           const uint64_t v = w[i];
-          if ((v & 3) || ((v < ulo || v >= uhi) && (v < ilo || v >= ihi))) continue;
+          if ((v & 3) || ((v < ulo || v >= uhi) && (v < ilo || v >= ihi) && (!blo || v < blo || v >= bhi))) continue;
           int dup = 0;
           for (int k = 0; k < used; k++) if (out[k] == v) dup = 1;
           if (!dup) out[used++] = v;

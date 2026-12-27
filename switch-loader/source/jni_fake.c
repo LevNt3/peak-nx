@@ -46,6 +46,7 @@
 #include "config.h"
 #include "util.h"
 #include "jni_fake.h"
+#include "so_util.h"
 #include "nx_data_root.h"   /* nx_path: streamingAssets.yml for Application.version */
 #include "data.h"
 #include "editbox.h"
@@ -1356,10 +1357,18 @@ static void *act_object(const FakeID *id, va_list va) {
   if (name_has(id->name, "getResources"))       return jni_make_object("android/content/res/Resources");
   if (name_has(id->name, "getConfiguration"))   return jni_make_object("android/content/res/Configuration");
   /* ClassLoader.findLibrary("il2cpp.usym"): there is no symbols file. With "" the engine copied the folder it runs in,
-   * base.apk included, to files/il2cpp/il2cpp.usym on the first start of every build: 1.9 GB and six minutes. */
+   * base.apk included, to files/il2cpp/il2cpp.usym on the first start of every build: 1.9 GB and six minutes.
+   * ClassLoader.findLibrary("_burst_generated"): Unity resolves Burst AOT jobs through FindPluginExecutable ->
+   * DVMLoadLibrary -> findLibrary + loadLibrary; returning "" disabled all 172 Burst jobs. */
   if (!strcmp(id->name, "findLibrary")) {
     const char *lib = jni_string_utf(va_arg(va, void *));
     if (lib && strstr(lib, "usym")) return NULL;
+    if (lib && strstr(lib, "burst_generated")) {
+      extern so_module burst_mod;
+      if (!burst_mod.load_virtbase) return NULL;
+      debugPrintf("[burst] findLibrary(%s) -> lib_burst_generated.so\n", lib);
+      return jni_make_string("lib_burst_generated.so");
+    }
   }
   if (sig_returns(id->sig, "Ljava/lang/String;"))
     return jni_make_string(""); // UUID, asset-pack name, etc.
@@ -1402,6 +1411,15 @@ static juint act_int(const FakeID *id, va_list va) {
   // path parses getProperty()'s "48000"/"64" results through these. The old
   // act_int fall-through returned 0 -> framesPerBuffer parsed to 0 -> FMOD's
   // OpenSL output init failed with "Error initializing output device" (60).
+  if (!strcmp(id->name, "loadLibrary")) {
+    const char *lib = first_string_arg(id->sig, va);
+    if (lib && strstr(lib, "burst_generated")) {
+      extern so_module burst_mod;
+      const int ok = burst_mod.load_virtbase != NULL;
+      debugPrintf("[burst] loadLibrary(%s) -> %d\n", lib, ok);
+      return (juint)ok;
+    }
+  }
   if (name_has(id->name, "parseInt") || name_has(id->name, "parseLong")) {
     const char *s = first_string_arg(id->sig, va);
     juint v = (juint)(s ? strtol(s, NULL, 10) : 0);

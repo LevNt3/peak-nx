@@ -2695,7 +2695,11 @@ void *dlopen_fake(const char *name, int flags) {
   /* Everything else lives in this program or in the game's own modules; dlsym searches them all, except
    * for these two, whose names must not be mixed up with the rest. */
   if (name && strstr(name, "peaknx")) return (void *)0x2;
-  if (name && strstr(name, "lib_burst_generated")) return burst_mod.load_virtbase ? (void *)0x3 : NULL;
+  if (name && strstr(name, "lib_burst_generated")) {
+    void *h = burst_mod.load_virtbase ? (void *)0x3 : NULL;
+    debugPrintf("[burst] dlopen(%s) -> %p\n", name, h);
+    return h;
+  }
   if (name && name[0] && !strstr(name, "libunity") && !strstr(name, "libil2cpp") && !strstr(name, "libmain") && !lib_known(name)) {
     debugPrintf("dlopen(%s) -> not provided\n", name);
     return NULL;
@@ -2707,7 +2711,11 @@ const char *dlerror_fake(void) { return NULL; }
 void *dlsym_fake(void *handle, const char *symbol) {
   if (!symbol) return NULL;
   if (handle == (void *)0x2) return peak_native_dlsym(symbol);
-  if (handle == (void *)0x3) return (void *)so_try_find_addr_rx(&burst_mod, symbol);
+  if (handle == (void *)0x3) {
+    void *p = (void *)so_try_find_addr_rx(&burst_mod, symbol);
+    if (!strcmp(symbol, "burst.initialize")) debugPrintf("[burst] dlsym(burst.initialize) -> %p\n", p);
+    return p;
+  }
   /* 0) Vulkan: the NVK driver's entry points (sdt_vulkan.c) */
   if (symbol[0] == 'v' && symbol[1] == 'k') { void *v = sdt_vk_dlsym(symbol); if (v) return v; }
   /* 1) a real export from a loaded module (il2cpp/unity/main) */
