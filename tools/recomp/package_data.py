@@ -32,15 +32,16 @@ def put(f: Path, to: Path):
 
 
 for f in src.iterdir():
-    if f.is_file() and f.suffix != ".json" and f.name not in ("boot.config", "app.info"):
+    if f.is_file() and f.suffix != ".json" and f.name not in ("boot.config", "app.info", "globalgamemanagers"):
         put(f, data / f.name)
 put(src / "Resources/unity_builtin_extra", data / "Resources/unity_builtin_extra")
 # PEAK's graphics API list is D3D12, D3D11, Vulkan. This engine only has the last one.
 ggm = (src / "globalgamemanagers").read_bytes()
 apis = lambda *n: struct.pack("<4i", 3, *n)
 assert ggm.count(apis(18, 2, 21)) == 1, "graphics API list not found: another version of PEAK?"
-(data / "globalgamemanagers").unlink()
-(data / "globalgamemanagers").write_bytes(ggm.replace(apis(18, 2, 21), apis(21, 21, 21)))
+patched = ggm.replace(apis(18, 2, 21), apis(21, 21, 21))
+if not (data / "globalgamemanagers").exists() or (data / "globalgamemanagers").read_bytes() != patched:
+    (data / "globalgamemanagers").write_bytes(patched)
 engine_res = work / "android/Data/Resources/unity default resources"
 put(engine_res, data / "unity default resources")
 put(engine_res, data / "Resources/unity default resources")

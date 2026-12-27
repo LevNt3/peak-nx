@@ -185,7 +185,8 @@ int main(int argc, char *argv[]) {
   snprintf(idx, sizeof idx, "%s/apk.idx", bp_game_root());
   if (stat(apk, &st) != 0) fatal_error("%s is missing.\n\nCopy the whole peak-nx folder made by make_sd.py to the SD card.", apk);
   if (!asset_pack_open_apk(apk, idx)) fatal_error("Could not read %s:\n%s", apk, asset_pack_error());
-  debugPrintf("[pack] %u files in %s\n", (unsigned)asset_pack_entry_count(), apk);
+  snprintf(idx, sizeof idx, "%s/" SDT_LIB_DIR "/code.apk", bp_game_root());
+  debugPrintf("[pack] %u files in %s, %d replaced by code.apk\n", (unsigned)asset_pack_entry_count(), apk, asset_pack_override(idx));
   /* Up to December 2026 the engine copied base.apk in here (see findLibrary in jni_fake.c): give the 1.9 GB back. */
   snprintf(idx, sizeof idx, "%s/files/il2cpp/il2cpp.usym/base.apk", bp_game_root());
   if (remove(idx) == 0) debugPrintf("[boot] removed a stray copy of base.apk\n");

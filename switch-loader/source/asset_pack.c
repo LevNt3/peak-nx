@@ -122,7 +122,18 @@ static unsigned char *g_pack_blob;
 static uint64_t       g_pack_blob_size;
 
 
+/* lib/code.apk: the few files that change with the game's code. They replace the ones in base.apk (asset_pack_override). */
+#define OVERRIDE (1ull << 62)
+static int g_override_fd = -1;
+static Mutex g_override_lock;
+
 static int read_at(int fd, void *buffer, size_t size, uint64_t offset) {
+  if (offset & OVERRIDE) {
+    mutexLock(&g_override_lock);
+    const int ok = read_at(g_override_fd, buffer, size, offset & ~OVERRIDE);
+    mutexUnlock(&g_override_lock);
+    return ok;
+  }
   if (lseek(fd, (off_t)offset, SEEK_SET) < 0) return 0;
   size_t done = 0;
   while (done < size) {
@@ -1098,4 +1109,31 @@ int asset_pack_open_apk(const char *apk_path, const char *index_path) {
   snprintf(g_pack_path, sizeof g_pack_path, "%s", apk_path);
   g_error[0] = 0;
   return 1;
+}
+
+/* A build changes 25 MB of base.apk's 1.8 GB (the metadata that belongs to libil2cpp.so and a few small lists), so
+ * those files can come in a second zip and base.apk stays as it is. Returns how many files it replaced. */
+int asset_pack_override(const char *zip) {
+  const int fd = open(zip, O_RDONLY);
+  if (fd < 0) return 0;
+  const off_t size = lseek(fd, 0, SEEK_END);
+  unsigned char tail[22], *cd = NULL;
+  int n = 0;
+  if (size < 22 || !read_at(fd, tail, 22, (uint64_t)size - 22) || z32(tail) != 0x06054b50) goto out;
+  const uint32_t cdsize = z32(tail + 12);
+  if (!(cd = malloc(cdsize ? cdsize : 1)) || !read_at(fd, cd, cdsize, z32(tail + 16))) goto out;
+  for (const unsigned char *p = cd; p + 46 <= cd + cdsize && z32(p) == 0x02014b50; p += 46 + z16(p + 28) + z16(p + 30) + z16(p + 32)) {
+    char path[256]; size_t at; unsigned char lh[30];
+    const size_t len = z16(p + 28);
+    if (len <= 7 || len >= sizeof path || p + 46 + len > cd + cdsize || memcmp(p + 46, "assets/", 7) || z16(p + 10)) continue;
+    memcpy(path, p + 46 + 7, len - 7); path[len - 7] = 0;
+    if (!find_relative(path, &at) || !read_at(fd, lh, 30, z32(p + 42)) || z32(lh) != 0x04034b50) continue;
+    g_entries[at].offset = OVERRIDE | ((uint64_t)z32(p + 42) + 30 + z16(lh + 26) + z16(lh + 28));
+    g_entries[at].size = z32(p + 24);
+    n++;
+  }
+out:
+  free(cd);
+  if (n) g_override_fd = fd; else close(fd);
+  return n;
 }

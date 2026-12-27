@@ -32,3 +32,4 @@ int asset_pack_dir_is(const void *dir);
 const char *asset_pack_readdir_path(void *dir, uint8_t *type, uint64_t *ino);
 int asset_pack_closedir_path(void *dir);
 int asset_pack_open_apk(const char *apk_path, const char *index_path);   /* SDT: the stored entries of the APK as the pack */
+int asset_pack_override(const char *zip);   /* SDT: files of this stored zip replace the same ones in the pack; returns how many */
