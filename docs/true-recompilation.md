@@ -116,17 +116,18 @@ Key findings from the run:
   - **Island turned away (W21)**: `28.9 fps` (`34.6 ms/f`, GPU `28.2 ms`, `905` draws / `832k` tris, `UnityMain` `17.7%` / `6.1 ms` GPU fence wait).
   - **Island facing mountain (W18–19 dense foliage, W42–50 steady mountain)**: `16.6–18.5 fps` (`54.1–60.2 ms/f`, GPU `47.0–55.2 ms`, `3,012–3,849` draws / `2.67–2.96M` tris, `UnityMain` `25.9–33.4%` / `14.2–19.6 ms` idle at GPU fence, `UnityGfxDeviceWorker` `56%` idle) — **solidly GPU-bound**.
   - `madvise_fake` dropped to **`0.0%`** (0 samples), proving the patch worked. `lib_burst_generated.so` still had **`0 / 145,798` samples** because `UnityPlayer` is owned by `unity_jni.c`, so `unity_dispatch_int` intercepted `UnityPlayer.loadLibrary` and returned `0` before `jni_fake.c`'s `act_int` check ran (now fixed in `dispatch_int`, pending hardware verification).
-- **Airport mirror flicker while moving: cause not known, not fixed** (three reports, handheld at stock clocks, ~20 fps):
+- **Airport mirror flicker while moving away from the glass: likely the redraw rate, not proven, not fixed** (handheld, stock clocks, ~20 fps):
   - Test build B (NVK compression hint from 768 KiB up): still flickers while moving, fine standing still.
-  - Test build A (redraw every frame within 10 m, every 4th beyond): first "fine up close, flickers further away", then
-    "still flickers, can't really see a difference". So the redraw rate is not shown to be the cause, and faster redraws are
-    not a proven fix. How far away the player stood is unknown.
+  - Test build A (redraw every frame within 10 m, every 4th beyond): the player confirmed no flicker moving sideways right
+    next to the mirror, and flicker moving further away. That fits the redraw rate, but distance changes other things too,
+    and the exact distance and the number of redraws in that run are not known yet.
   - From the scene and the code: the mirror camera draws before the main one, in the same frame. `useCameraRot = 0`, so the
     reflection depends on where the camera is, not on where it looks. Distance is measured from the main camera to the
     nearest point of the glass (15 x 7 m), not to its pivot.
-  - Still possible, none tested: the reflection is drawn at 512x256 without anti-aliasing (PEAK's own texture is 3000x1500)
-    and crawls; its shadow map changes scale with every step, because its projection does; STP follows the glass and not
-    the image in it; depth priming in the mirror camera; the redraw rate beyond 10 m.
+  - Next test: beyond 10 m, compare every 4th frame with a redraw whenever the camera has moved, in one run.
+  - If that still flickers: from about 7 m the 512x256 reflection (PEAK's own texture is 3000x1500, no anti-aliasing here)
+    has more detail than the 640x360 picture can show and may shimmer. Less likely, as they should show up close too: the
+    mirror's own shadow map, STP following the glass, depth priming in the mirror camera.
   - A redraw costs about 5 ms of GPU time overclocked (7.8 stock), plus its own shadow pass (2.7 ms stock at `2048`).
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
