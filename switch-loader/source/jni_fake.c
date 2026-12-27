@@ -1355,6 +1355,12 @@ static void *act_object(const FakeID *id, va_list va) {
   if (name_has(id->name, "getPackageManager"))  return jni_make_object("android/content/pm/PackageManager");
   if (name_has(id->name, "getResources"))       return jni_make_object("android/content/res/Resources");
   if (name_has(id->name, "getConfiguration"))   return jni_make_object("android/content/res/Configuration");
+  /* ClassLoader.findLibrary("il2cpp.usym"): there is no symbols file. With "" the engine copied the folder it runs in,
+   * base.apk included, to files/il2cpp/il2cpp.usym on the first start of every build: 1.9 GB and six minutes. */
+  if (!strcmp(id->name, "findLibrary")) {
+    const char *lib = jni_string_utf(va_arg(va, void *));
+    if (lib && strstr(lib, "usym")) return NULL;
+  }
   if (sig_returns(id->sig, "Ljava/lang/String;"))
     return jni_make_string(""); // UUID, asset-pack name, etc.
   (void)va;
