@@ -169,6 +169,58 @@ static void applet_hook(AppletHookType hook, void *param) {
   }
 }
 
+/* Unity's FileSystemAndroidAPK opens base.apk directly (bypassing asset_pack.c), so when lib/code.apk overrides
+ * global-metadata.dat, Unity's unity.ver check still sees base.apk's unity_app_guid and leaves the old
+ * files/il2cpp/Metadata/global-metadata.dat on disk. Sync global-metadata.dat from code.apk whenever code.apk's
+ * unity_app_guid differs from files/il2cpp/code.ver or the extracted size does not match.
+ * shortcut: ScriptingAssemblies.json and RuntimeInitializeOnLoads.json still come from base.apk via
+ * FileSystemAndroidAPK; mount code.apk ahead of base.apk if those change without recopying base.apk. */
+static void sync_code_metadata(void) {
+  char ver[768], cver[768], dst[768], tmp[776];
+  struct stat st;
+  snprintf(ver, sizeof ver, "%s/" SDT_FILES_DIR "/il2cpp/unity.ver", bp_game_root());
+  if (stat(ver, &st) != 0) return;   /* fresh install: Unity will extract from base.apk on first boot */
+  void *guid = NULL; size_t gn = 0; uint64_t want = 0;
+  if (!asset_pack_read_all_relative("bin/Data/unity_app_guid", &guid, &gn) || !gn || gn > 64 ||
+      !asset_pack_stat_relative("bin/Data/Managed/Metadata/global-metadata.dat", &want, NULL)) {
+    free(guid);
+    return;
+  }
+  snprintf(cver, sizeof cver, "%s/" SDT_FILES_DIR "/il2cpp/code.ver", bp_game_root());
+  snprintf(dst, sizeof dst, "%s/" SDT_FILES_DIR "/il2cpp/Metadata/global-metadata.dat", bp_game_root());
+  char have[64];
+  FILE *f = fopen(cver, "rb");
+  const size_t hn = f ? fread(have, 1, sizeof have, f) : 0;
+  if (f) fclose(f);
+  if (hn == gn && !memcmp(have, guid, gn) && stat(dst, &st) == 0 && (uint64_t)st.st_size == want) {
+    free(guid);
+    return;
+  }
+  void *meta = NULL; size_t mn = 0;
+  if (!asset_pack_read_all_relative("bin/Data/Managed/Metadata/global-metadata.dat", &meta, &mn) || !meta || mn != want) {
+    debugPrintf("[pack] failed to read global-metadata.dat from code.apk (%zu / %llu)\n", mn, (unsigned long long)want);
+    free(meta); free(guid);
+    return;
+  }
+  snprintf(tmp, sizeof tmp, "%s.part", dst);
+  int ok = 0;
+  if ((f = fopen(tmp, "wb"))) {
+    const int w = fwrite(meta, 1, mn, f) == mn;
+    ok = fclose(f) == 0 && w;
+  }
+  if (ok) { remove(dst); ok = rename(tmp, dst) == 0; }
+  else remove(tmp);
+  if (ok) {
+    ok = 0;
+    if ((f = fopen(cver, "wb"))) {
+      const int w = fwrite(guid, 1, gn, f) == gn;
+      ok = fclose(f) == 0 && w;
+    }
+  }
+  debugPrintf("[pack] synced global-metadata.dat (%zu bytes) from code.apk%s\n", mn, ok ? "" : " FAILED");
+  free(meta); free(guid);
+}
+
 int main(int argc, char *argv[]) {
   bp_resolve_game_root(argc, argv);      /* first: debug.log lives there */
   bp_config_load();
@@ -186,7 +238,9 @@ int main(int argc, char *argv[]) {
   if (stat(apk, &st) != 0) fatal_error("%s is missing.\n\nCopy the whole peak-nx folder made by make_sd.py to the SD card.", apk);
   if (!asset_pack_open_apk(apk, idx)) fatal_error("Could not read %s:\n%s", apk, asset_pack_error());
   snprintf(idx, sizeof idx, "%s/" SDT_LIB_DIR "/code.apk", bp_game_root());
-  debugPrintf("[pack] %u files in %s, %d replaced by code.apk\n", (unsigned)asset_pack_entry_count(), apk, asset_pack_override(idx));
+  const int ov = asset_pack_override(idx);
+  debugPrintf("[pack] %u files in %s, %d replaced by code.apk\n", (unsigned)asset_pack_entry_count(), apk, ov);
+  if (ov > 0) sync_code_metadata();
   /* Up to December 2026 the engine copied base.apk in here (see findLibrary in jni_fake.c): give the 1.9 GB back. */
   snprintf(idx, sizeof idx, "%s/files/il2cpp/il2cpp.usym/base.apk", bp_game_root());
   if (remove(idx) == 0) debugPrintf("[boot] removed a stray copy of base.apk\n");
