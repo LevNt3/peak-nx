@@ -1,12 +1,12 @@
 # True Recompilation Route (Unity IL2CPP → Switch)
 
 Status 2026-12-27. This is the active route; `switch-app/` (the hand-written viewer/reimplementation) is not developed
-further. **It runs, renders, and plays cleanly on a real Switch.** Both a 9,428-frame self-playing benchmark (`bench = 1`)
-across Airport and all four island biomes and a 6,348-frame (~7.5-minute) manual playtest into the island ran without
-crashes, confirming the `/dev/urandom` fix, `lib/code.apk` + `sync_code_metadata()`, the `il2cpp.usym` fix,
-`RenderTuning.cs`, `fps = 1`, and `profile = 100`. The latest CPU fixes (activating `lib_burst_generated.so` via
-`findLibrary`/`loadLibrary` and skipping the redundant `madvise(MADV_DONTNEED)` before `mprotect(PROT_NONE)`) are built
-locally in `peak-nx-recomp.nro` and have not run on the Switch yet.
+further. **It runs, renders, and plays cleanly on a real Switch.** A 9,428-frame benchmark (`bench = 1`), a 6,348-frame
+stock-clock manual playtest, and a 15,000-frame (~12-minute, sys-clk overclocked) playtest all ran without crashes,
+confirming `/dev/urandom`, `lib/code.apk` + `sync_code_metadata()`, the `il2cpp.usym` fix, `RenderTuning.cs`,
+`fps = 1`, `profile = 100`, and the `madvise(MADV_DONTNEED)` decommit patch (`0.0%` in profile). The follow-up Burst fix
+(`UnityPlayer.loadLibrary` moved ahead of `unity_owns_class` in `dispatch_int`) is built locally in `peak-nx-recomp.nro`
+and has not run on the Switch yet.
 
 ## The idea
 
@@ -71,9 +71,11 @@ differences:
 - **Loader fixes**: `lib/code.apk` overrides code-dependent metadata and `sync_code_metadata()` updates
   `files/il2cpp/Metadata/global-metadata.dat` at boot (verified on Switch); `ClassLoader.findLibrary("il2cpp.usym")`
   returns `NULL` and startup deletes any stray `files/il2cpp/il2cpp.usym/base.apk` (verified on Switch); `/dev/urandom`
-  reads directly from Horizon RNG (verified on Switch). Built locally (not run on Switch yet): `findLibrary`/`loadLibrary`
-  wiring so Unity activates `lib_burst_generated.so` (172 Burst jobs), and `engine_patch.c` skipping `madvise(MADV_DONTNEED)`
-  in `Baselib_Memory_SetPageStateEx(NoAccess)` right before `mprotect(PROT_NONE)` unmaps the pages.
+  reads directly from Horizon RNG (verified on Switch); `engine_patch.c` skips `madvise(MADV_DONTNEED)` in
+  `Baselib_Memory_SetPageStateEx(NoAccess)` right before `mprotect(PROT_NONE)` unmaps the pages (verified on Switch:
+  `madvise_fake` dropped from `1.8%` to `0.0%`). Built locally (not run on Switch yet): `UnityPlayer.loadLibrary`
+  handled before `unity_owns_class` in `jni_fake.c:dispatch_int` so `DVMLoadLibrary` completes and activates
+  `lib_burst_generated.so` (172 Burst jobs).
 - **Garbage collector**: `patch_gc.py` stops threads through Horizon calls, as signals do not exist there.
 
 Changes to Unity's engine are made in memory at start (`switch-loader/source/engine_patch.c`, each with its reason); the
@@ -101,6 +103,12 @@ Key findings from the run:
   - **Airport**: `16.7–23.3 fps` (`42.9–59.9 ms/f`, avg `20.3 fps` / `49.2 ms/f`; GPU `40.0–46.3 ms`, `UnityMain` 43.5% idle waiting on GPU fences) — **GPU-bound**.
   - **Island (steady, after lightmap load)**: `10.1–12.3 fps` (`81.3–99.0 ms/f`, avg `11.4 fps` / `87.9 ms/f`; GPU `63.6–80.7 ms` avg `70.8 ms`, `UnityMain` 18.8% fence wait / ~71 ms active CPU) — **co-bottlenecked by both CPU and GPU**.
   - The 91,163-sample CPU profile proved two zero-quality-loss CPU bugs: `lib_burst_generated.so` had 0 samples (`findLibrary("_burst_generated")` returned `""`), and `Baselib_Memory_SetPageStateEx` spent 1.7% of `UnityMain` zeroing pages in `madvise_fake` right before `mprotect(PROT_NONE)` unmapped them.
+- **Manual playtest with sys-clk overclock + `madvise` patch (`15,000` frames, `145,798` profile samples)**:
+  - Fixed full-screen GPU passes (`STP1 160x90`, `1280x720` post) show the overclock turned on mid-Airport around ~145 s (`STP1` dropped `8.15 → 5.45 ms`, `1.49×`); **all 34 island windows ran overclocked** (none at stock).
+  - **Airport**: `25.4–26.3 fps` steady at stock (`38.0–39.4 ms/f`, GPU `36.1–37.0 ms`); `36.4 fps` overclocked.
+  - **Island turned away (W21)**: `28.9 fps` (`34.6 ms/f`, GPU `28.2 ms`, `905` draws / `832k` tris, `UnityMain` `17.7%` / `6.1 ms` GPU fence wait).
+  - **Island facing mountain (W18–19 dense foliage, W42–50 steady mountain)**: `16.6–18.5 fps` (`54.1–60.2 ms/f`, GPU `47.0–55.2 ms`, `3,012–3,849` draws / `2.67–2.96M` tris, `UnityMain` `25.9–33.4%` / `14.2–19.6 ms` idle at GPU fence, `UnityGfxDeviceWorker` `56%` idle) — **solidly GPU-bound**.
+  - `madvise_fake` dropped to **`0.0%`** (0 samples), proving the patch worked. `lib_burst_generated.so` still had **`0 / 145,798` samples** because `UnityPlayer` is owned by `unity_jni.c`, so `unity_dispatch_int` intercepted `UnityPlayer.loadLibrary` and returned `0` before `jni_fake.c`'s `act_int` check ran (now fixed in `dispatch_int`, pending hardware verification).
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 
@@ -112,8 +120,8 @@ Key findings from the run:
 
 ## Still unverified
 
-1. **Latest loader build on hardware**: `lib_burst_generated.so` activation and skipping redundant `madvise(MADV_DONTNEED)` on decommit.
-2. **Optional GPU/quality trade-offs (not applied)**: dropping foliage from the Motion Vectors pass (`2.4–8.4 ms` GPU on the island; visual impact under STP untested) or lowering shadow map `1536 → 1024`.
+1. **Latest loader build on hardware**: `UnityPlayer.loadLibrary` fix in `jni_fake.c:dispatch_int` to activate `lib_burst_generated.so`.
+2. **Optional GPU/quality trade-offs (not applied)**: skipping foliage from the Motion Vectors pass (`2.4 ms` steady mountain / `5.1–7.4 ms` dense foliage GPU pass total) or lowering shadow map `1536 → 1024` (`6.4–10.5 ms` GPU pass at `1536`).
 3. **Hardware lifecycle**: HOME menu, sleep, docking, longer play sessions, and shader caches for other level bundles.
 
 ## Console versions
