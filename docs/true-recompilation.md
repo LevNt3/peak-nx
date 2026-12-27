@@ -1,9 +1,11 @@
 # True Recompilation Route (Unity IL2CPP → Switch)
 
-Status 2026-12-26. This is the active route; `switch-app/` (the hand-written viewer/reimplementation) is not developed
-further. **It has not run on a real Switch yet.** In Ryujinx, with a real Switch's memory size, the game goes from the title
-screen to the Airport, loads an island, walks around on it and quits cleanly, with no exceptions and no failed allocations.
-Ryujinx cannot show the picture (its Vulkan path stops at the first draws) nor say anything about speed.
+Status 2026-12-27. This is the active route; `switch-app/` (the hand-written viewer/reimplementation) is not developed
+further. **It runs and renders on a real Switch.** A self-playing benchmark (`bench = 1`) ran 9,428 frames through Title,
+Airport, and all four island biomes (Beach, Tropics, Alpine, Caldera) and exited cleanly, confirming the `/dev/urandom`
+freeze fix and matching expected visuals with depth priming enabled. The latest changes (`lib/code.apk`, `il2cpp.usym`
+fix, `RenderTuning.cs`, `fps = 1`, `profile = <hz>`, and dormant-by-default `PlayTest.cs`) are built locally and have not
+run on the Switch yet.
 
 ## The idea
 
@@ -31,15 +33,27 @@ make -C switch-loader -j                 # loader -> peak-nx-recomp.nro (needs M
 tools/recomp/make_sd.py /path/to/sdcard  # everything -> <sdcard>/switch/peak-nx
 ```
 
-`make_sd.py --levels levels0-31` copies one level bundle instead of all (14.5 GB). `PLAYTEST=1 build_il2cpp.sh` and
-`make_sd.py --playtest` make a build that plays itself through title, Airport and an island and logs what it finds.
+`make_sd.py --levels levels0-31` copies one level bundle instead of all (14.5 GB). The 5 code-dependent metadata/config
+files (~25 MB) are also packed into `lib/code.apk`, which the loader overlays on top of the 1.8 GB `base.apk` so code
+updates do not need to recopy `base.apk`. `PLAYTEST=1 build_il2cpp.sh` and `make_sd.py --playtest` include `PlayTest.cs`,
+which stays asleep unless enabled in `config.txt` or `env.txt` so the same build can be played normally.
 
 Start it with title override (hold R while opening a game), not from the album: it needs the memory of a full application.
-Settings are in `switch/peak-nx/config.txt`; logs are `debug.log`, `wd.log` and `crash.log` in the same folder.
+Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
+
+### `config.txt` settings (`switch/peak-nx/config.txt`)
+
+- `resolution = 720` — render height, `540` to `1080`.
+- `buttons = label` — `label` (Switch A acts as A) or `position` (Xbox layout).
+- `fps = 1` — show an on-screen FPS counter (`RenderTuning.cs`).
+- `profile = <hz>` — sample `UnityMain` and `UnityGfxDeviceWorker` (including `libil2cpp.so`) into `cache/prof.bin` and
+  `cache/prof.map`, formatted on PC with `tools/recomp/prof.py <dir> --from S --to S`.
+- `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).
 
 ## Changes to the game
 
-The game's rules, scenes and numbers are untouched. These are the differences:
+The game's rules, scenes and numbers are untouched (physics stays at 60 Hz and `maxQueuedFrames = 1`). These are the
+differences:
 
 - **Platform**: `OfflinePlatform.cs` answers where Steam would. `ConsolePad.cs` feeds the Switch controller into the game's
   own input system.
@@ -48,11 +62,39 @@ The game's rules, scenes and numbers are untouched. These are the differences:
 - **Light maps** (`LightMap.cs`): loaded piece by piece, to stay under the memory limit.
 - **Sky and sounds**: uncompressed cube maps of 1024 and up lose their top level. Long sounds stay compressed in memory.
 - **Interface images**: those without mipmaps, 512 and up (300 if uncompressed), are halved when they are uploaded, for 720p.
-- **Mirror and guidebook**: drawn at 1024x512 and 1200x600 (`Textures.cs`). Not opened in any test yet.
+- **Mirror and guidebook**: drawn at 1024x512 and 1200x600 (`Textures.cs`).
+- **Graphics tuning** (`RenderTuning.cs`, `Patcher.cs` — built, not run on Switch yet): forces URP depth priming, sets main
+  shadow map resolution to `1536` (was `2048`), skips the "Scary" full-screen pass when its strength is 0 (~2–3 ms),
+  throttles the Airport mirror to visible frames (every 2nd frame within 6 m, every 4th further away), and raises Medium
+  render scale from `0.4` to `0.5` while keeping STP upscaling and High soft shadows.
+- **Loader fixes**: `ClassLoader.findLibrary("il2cpp.usym")` returns `NULL` and startup deletes any stray
+  `files/il2cpp/il2cpp.usym/base.apk` (fixes a ~6-minute / 1.9 GB copy on first boot after updates; built, not run on
+  Switch yet). `/dev/urandom` reads directly from Horizon RNG instead of a finite file (verified on hardware).
 - **Garbage collector**: `patch_gc.py` stops threads through Horizon calls, as signals do not exist there.
 
 Changes to Unity's engine are made in memory at start (`switch-loader/source/engine_patch.c`, each with its reason); the
 file on the SD card is Unity's own. Offsets are for this exact version, and the loader refuses any other.
+
+## Measured Switch performance (handheld, 720p, Medium = 0.4 scale, STP)
+
+Measured on real hardware before `RenderTuning.cs` (`ms/frame`; "Combo" = depth priming + low soft shadows + no mirrors):
+
+| Area | Before | Priming only | Combo | Combo at 0.6 scale |
+| --- | ---: | ---: | ---: | ---: |
+| Airport | 75.0 | 60.1 | 48.9 | 55.0 |
+| Beach | ~186 | 121.5 | 100.2 | 109.6 |
+| Tropics | 202.5 | 140.3 | 139.8 | 147.9 |
+| Alpine | 171.6 | 106.9 | 105.7 | 112.9 |
+| Caldera | 163.8 | 157.8 | 155.8 | 163.7 |
+
+Key findings from the run:
+
+- **Depth priming** dropped the Beach main pass from ~119 ms to 16 ms with no visible defects.
+- **Upscaling & shadows**: FSR and linear upscaling looked noticeably blurrier than STP; after depth priming, lowering soft
+  shadows saved nothing on Beach (16.07 vs 16.06 ms), so High soft shadows and STP are kept. Shadow map `2048` cost 21 ms
+  on Beach vs 7.5 ms at `1024` (`1536` is set in `RenderTuning.cs` and not measured yet).
+- **CPU-bound on the island**: after priming, island biomes (especially Alpine and Caldera) are CPU-bound; the next Switch
+  run enables `profile = 100` to capture a CPU profile.
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 
@@ -62,12 +104,12 @@ file on the SD card is Unity's own. Offsets are for this exact version, and the 
 | of which graphics | ~970 (peak 989) |
 | of which engine and game objects | ~935 (peak 967) |
 
-## Not proven
+## Still unverified
 
-1. **Any picture through the loader.** NVK works on Switch hardware in other ports; here it has only run up to the draws.
-2. **Speed.** Beach biome, 3 cores of a Ryzen 5700X: 3.8–6.4 ms per frame for rendering without game scripts. A Switch
-   core is roughly 8–10x slower: 15–30 FPS before tuning is a guess, not a measurement.
-3. **Hardware behaviour**: garbage collector stops, many small code mappings, HOME menu, sleep, docking, controllers, sound.
+1. **Latest build on hardware**: `lib/code.apk`, the `il2cpp.usym` fix, `RenderTuning.cs` (including 1536 shadows and Medium
+   0.5 scale), and `profile = 100` CPU sampling.
+2. **Island CPU bottlenecks** and potential foliage motion-vector pass removal (3–22 ms; visual impact untested).
+3. **Hardware lifecycle**: HOME menu, sleep, docking, longer play sessions, and shader caches for other level bundles.
 
 ## Console versions
 
