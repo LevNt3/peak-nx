@@ -210,6 +210,12 @@ Test plan, always at the same mountain spot, 30 s each, with `fps = 1`, `profile
 4. `render_test = occlusion=1`: does anything pop in?
 5. Once with `gpu_profile = 2`, to see what the main pass is limited by.
 
+`tools/recomp/compare_runs.py <folder with the new debug.log>` compares a run with the earlier ones: GPU time per pass, only
+between views with the same clock, draws and triangles, next to how far earlier views scatter without any change. It also
+warns about a drifting heap count, heap walks while playing, test settings and changes that left no trace in the log. In
+heavy views of the last measured build that scatter is large (GPU 8.8 ms, motion vectors 4.7, main pass 4.3), probably from
+moving the camera, so stand still and use at least three spots.
+
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 
 | | MB |
