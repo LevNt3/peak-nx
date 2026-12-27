@@ -6,6 +6,9 @@
  *   complete already, so those writes change nothing. But a shader that can discard (all of PEAK's foliage) and writes
  *   depth can only be tested after it ran, so every hidden leaf is shaded. Without the write the depth test comes first.
  *
+ * trim_shaders (on unless 0): see spirv_trim.h. Pipelines that write no colour at all (depth prepass, shadow map) get
+ *   their fragment shader without the colour. The vertex shader stays as it is, so positions stay bit for bit the same.
+ *
  * keep_zcull (off unless 1, an experiment): the driver keeps the hardware's coarse depth between passes only for depth
  *   images that are never the target of a copy, and the engine asks for that right on all of its images without using it.
  *   This drops the right from depth images. Copies into one are counted and logged: there must be none. */
@@ -15,8 +18,9 @@
 #include <switch.h>
 #include <vulkan/vulkan.h>
 #include "util.h"
+#include "spirv_trim.h"
 
-int bp_early_z = 1, bp_keep_zcull = 0;
+int bp_early_z = 1, bp_trim_shaders = 1, bp_keep_zcull = 0;
 void *gpu_prof_override(const char *name);
 #define NEXT(fn) ({ static PFN_##fn p_; if (!p_) { void *o_ = gpu_prof_override(#fn); p_ = o_ ? (PFN_##fn)o_ : fn; } p_; })
 
@@ -59,9 +63,48 @@ int vk_spirv_writes_depth(const uint32_t *w, size_t words) {
   }
   return 0;
 }
+/* The driver keeps a module's SPIR-V in the module itself (struct vk_shader_module: ..., uint32_t size, char data[]).
+ * Finding it there saves a second copy of every shader. The place is looked up once and checked at every use. */
+static _Atomic int g_code_at;                                             /* bytes from the handle's address, -1: not found */
+static void find_code(VkShaderModule m, const VkShaderModuleCreateInfo *c) {
+  const char *p = (const char *)(uintptr_t)m;
+  for (int at = 48; at < 256; at += 4)
+    if (*(const uint32_t *)(p + at) == 0x07230203 && *(const uint32_t *)(p + at - 4) == c->codeSize && !memcmp(p + at, c->pCode, c->codeSize < 64 ? c->codeSize : 64)) { g_code_at = at; return; }
+  g_code_at = -1; debugPrintf("[vk] trim_shaders: this driver keeps its shaders somewhere else, nothing is trimmed\n");
+}
+/* The fragment shader without its colour, or null. */
+static VkShaderModule trimmed(VkDevice d, VkShaderModule m) {
+  if (g_code_at <= 0 || !m) return VK_NULL_HANDLE;
+  const uint32_t *code = (const uint32_t *)((const char *)(uintptr_t)m + g_code_at);
+  const uint32_t size = code[-1];
+  if (code[0] != 0x07230203 || size & 3 || size > 4u << 20) return VK_NULL_HANDLE;
+  uint32_t *w = malloc(size); VkShaderModule out = VK_NULL_HANDLE;
+  if (!w) return out;
+  memcpy(w, code, size);
+  const size_t n = spirv_drop_colour(w, size / 4);
+  if (n) {
+    const VkShaderModuleCreateInfo c = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, n * 4, w };
+    if (vkCreateShaderModule(d, &c, NULL, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
+  }
+  free(w);
+  return out;
+}
+/* The stage that shades a colour which is masked off everywhere, or -1. */
+static int unseen_colour(const VkGraphicsPipelineCreateInfo *p) {
+  const VkPipelineColorBlendStateCreateInfo *b = p->pColorBlendState;
+  if (b) for (uint32_t i = 0; i < b->attachmentCount; i++) if (b->pAttachments[i].colorWriteMask) return -1;
+  if (p->pMultisampleState && p->pMultisampleState->alphaToCoverageEnable) return -1;
+  if (p->pDynamicState) for (uint32_t i = 0; i < p->pDynamicState->dynamicStateCount; i++) {
+    const VkDynamicState s = p->pDynamicState->pDynamicStates[i];
+    if (s == VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT || s == VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT) return -1;
+  }
+  for (uint32_t i = 0; i < p->stageCount; i++) if (p->pStages[i].stage == VK_SHADER_STAGE_FRAGMENT_BIT) return (int)i;
+  return -1;
+}
 static VkResult VKAPI_CALL t_CreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *c, const VkAllocationCallbacks *a, VkShaderModule *o) {
   const VkResult r = vkCreateShaderModule(d, c, a, o);
-  if (!r) set_put(&g_depth_fs, (uint64_t)*o, (uint32_t)vk_spirv_writes_depth(c->pCode, c->codeSize / 4));
+  if (!r && !g_code_at && bp_trim_shaders) find_code(*o, c);
+  if (!r && bp_early_z) set_put(&g_depth_fs, (uint64_t)*o, (uint32_t)vk_spirv_writes_depth(c->pCode, c->codeSize / 4));
   return r;
 }
 
@@ -78,23 +121,27 @@ static int redundant_depth_write(const VkGraphicsPipelineCreateInfo *p) {
   }
   return fs;
 }
+/* The engine makes its pipelines one at a time; a batch is made one at a time as well then. */
 static VkResult VKAPI_CALL t_CreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *in, const VkAllocationCallbacks *a, VkPipeline *o) {
-  VkGraphicsPipelineCreateInfo one, *all = NULL; VkPipelineDepthStencilStateCreateInfo z1, *z = NULL;
-  uint32_t hits = 0;
-  for (uint32_t i = 0; i < n; i++) if (redundant_depth_write(&in[i])) {
-    if (!all) {
-      all = n == 1 ? &one : malloc(n * sizeof *all); z = n == 1 ? &z1 : malloc(n * sizeof *z);
-      if (!all || !z) { if (n > 1) { free(all); free(z); } all = NULL; break; }
-      memcpy(all, in, n * sizeof *all);
+  VkResult worst = VK_SUCCESS;
+  for (uint32_t i = 0; i < n; i++) {
+    VkGraphicsPipelineCreateInfo p = in[i]; VkPipelineDepthStencilStateCreateInfo z; VkPipelineShaderStageCreateInfo st[8];
+    VkShaderModule thin = VK_NULL_HANDLE;
+    static _Atomic uint32_t early, trims;
+    if (bp_early_z && redundant_depth_write(&p)) {
+      z = *p.pDepthStencilState; z.depthWriteEnable = VK_FALSE; p.pDepthStencilState = &z;
+      const uint32_t t = ++early; if (t == 1 || t % 50 == 0) debugPrintf("[vk] early_z: %u motion vector pipelines without depth writes\n", t);
     }
-    z[i] = *in[i].pDepthStencilState; z[i].depthWriteEnable = VK_FALSE; all[i].pDepthStencilState = &z[i];
-    hits++;
+    const int fs = bp_trim_shaders && p.stageCount <= 8 ? unseen_colour(&p) : -1;
+    if (fs >= 0 && (thin = trimmed(d, p.pStages[fs].module))) {
+      memcpy(st, p.pStages, p.stageCount * sizeof *st); st[fs].module = thin; p.pStages = st;
+      const uint32_t t = ++trims; if (t == 1 || t % 50 == 0) debugPrintf("[vk] trim_shaders: %u depth and shadow pipelines without the colour\n", t);
+    }
+    const VkResult r = NEXT(vkCreateGraphicsPipelines)(d, c, 1, &p, a, &o[i]);
+    if (thin) vkDestroyShaderModule(d, thin, NULL);
+    if (r != VK_SUCCESS) { worst = r; if (r < 0) o[i] = VK_NULL_HANDLE; }
   }
-  static _Atomic uint32_t total;
-  if (hits) { const uint32_t t = total += hits; if (t <= 3 || t % 50 == 0) debugPrintf("[vk] early_z: %u motion vector pipelines without depth writes\n", t); }
-  const VkResult r = NEXT(vkCreateGraphicsPipelines)(d, c, n, all ? all : in, a, o);
-  if (n > 1) { free(all); free(z); }
-  return r;
+  return worst;
 }
 
 /* ---- keep_zcull ---- */
@@ -118,9 +165,10 @@ static void VKAPI_CALL t_CopyBufferToImage(VkCommandBuffer b, VkBuffer s, VkImag
 static void VKAPI_CALL t_ClearDepth(VkCommandBuffer b, VkImage d, VkImageLayout l, const VkClearDepthStencilValue *v, uint32_t n, const VkImageSubresourceRange *r) { dst(d, "clear"); vkCmdClearDepthStencilImage(b, d, l, v, n, r); }
 
 void *vk_tweaks_override(const char *name) {
+  static int pipelines; pipelines = bp_early_z || bp_trim_shaders;
   static const struct { const char *n; void *f; int *on; } T[] = {
     { "vkCreateRenderPass", t_CreateRenderPass, &bp_early_z }, { "vkCreateRenderPass2", t_CreateRenderPass2, &bp_early_z }, { "vkCreateRenderPass2KHR", t_CreateRenderPass2, &bp_early_z },
-    { "vkCreateShaderModule", t_CreateShaderModule, &bp_early_z }, { "vkCreateGraphicsPipelines", t_CreateGraphicsPipelines, &bp_early_z },
+    { "vkCreateShaderModule", t_CreateShaderModule, &pipelines }, { "vkCreateGraphicsPipelines", t_CreateGraphicsPipelines, &pipelines },
     { "vkCmdCopyImage", t_CopyImage, &bp_keep_zcull }, { "vkCmdBlitImage", t_BlitImage, &bp_keep_zcull }, { "vkCmdCopyBufferToImage", t_CopyBufferToImage, &bp_keep_zcull },
     { "vkCmdClearDepthStencilImage", t_ClearDepth, &bp_keep_zcull },
   };

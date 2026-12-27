@@ -56,6 +56,7 @@ void bp_config_load(void) {
     else if (!strcmp(key, "skip_draws")) bp_skip_draws = atoi(val);
     else if (!strcmp(key, "gpu_profile")) { extern int bp_gpu_profile; bp_gpu_profile = atoi(val); }
     else if (!strcmp(key, "early_z")) { extern int bp_early_z; bp_early_z = atoi(val); }           /* vk_tweaks.c */
+    else if (!strcmp(key, "trim_shaders")) { extern int bp_trim_shaders; bp_trim_shaders = atoi(val); }
     else if (!strcmp(key, "keep_zcull")) { extern int bp_keep_zcull; bp_keep_zcull = atoi(val); }
     else debugPrintf("[config] unknown setting \"%s\"\n", key);
   }
