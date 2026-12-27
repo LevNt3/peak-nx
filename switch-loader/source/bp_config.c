@@ -50,6 +50,7 @@ void bp_config_load(void) {
       bp_res_h = h & ~1;
       bp_res_w = (bp_res_h * 16 / 9 + 3) & ~7;
     } else if (!strcmp(key, "buttons")) peak_buttons_by_position = !strcmp(val, "position");
+    else if (!strcmp(key, "profile")) setenv("SDT_PROFILE", val, 1);                       /* sdt_prof.c: samples a second */
     else if (!strcmp(key, "skip_draws")) bp_skip_draws = atoi(val);
     else if (!strcmp(key, "gpu_profile")) { extern int bp_gpu_profile; bp_gpu_profile = atoi(val); }
     else debugPrintf("[config] unknown setting \"%s\"\n", key);

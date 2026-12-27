@@ -2,14 +2,14 @@
  * rate: by default UnityMain (game logic, the frame loop) and
  * UnityGfxDeviceWorker (the engine's render thread).
  *
- * <root>/env.txt SDT_PROFILE=<hz> (e.g. 400) starts it; SDT_PROFILE_THREADS=
+ * <root>/config.txt profile = <hz> (e.g. 100) starts it; SDT_PROFILE_THREADS=
  * <name>,<name>,... samples other threads instead (up to 8, e.g.
  * "UnityMain,Job.Worker 0,Job.Worker 1,Job.Worker 2": with graphics jobs the
  * workers make the Vulkan calls). Every tick each thread
  * is stopped for an instant and its pc, lr and the callers up its frame chain
  * (DEPTH addresses in all) are recorded;
- * samples are appended to <root>/prof.bin every few seconds, and <root>/prof.map
- * says where each module was loaded. tools/prof.py turns the two into a table.
+ * samples are appended to <root>/cache/prof.bin every few seconds, and <root>/cache/prof.map
+ * says where each module was loaded. tools/recomp/prof.py turns the two into a table.
  * MIT.
  */
 #include <stdio.h>
@@ -27,7 +27,7 @@ int diag_sample_named_n(const char *name, uint64_t *out, int n);
 #define DEPTH 16
 extern so_module main_mod, unity_mod, il2cpp_mod;
 
-typedef struct { uint32_t thread, pad; uint64_t a[DEPTH]; } Sample;
+typedef struct { uint32_t thread, ms;   /* since the sampler started */ uint64_t a[DEPTH]; } Sample;
 #define CAP 8192
 static Sample g_buf[CAP];
 static int    g_n, g_hz;
@@ -44,7 +44,7 @@ static void flush(void) {
   if (!g_n) {                                     /* nothing sampled: say why in the map */
     static int told; char map[600];
     if (told++) return;
-    snprintf(map, sizeof map, "%s/prof.map", bp_game_root());
+    snprintf(map, sizeof map, "%s/cache/prof.map", bp_game_root());
     FILE *m = fopen(map, "a");
     if (m) { fprintf(m, "no samples after the first interval: misses %u %u\n", g_miss[0], g_miss[1]); fclose(m); }
     return;
@@ -57,13 +57,14 @@ static void flush(void) {
 static void prof_main(void *arg) {
   (void)arg;
   const u64 period = 1000000000ull / (u64)g_hz;
-  u64 last_flush = armGetSystemTick();
+  const u64 start = armGetSystemTick();
+  u64 last_flush = start;
   for (;;) {
     svcSleepThread((s64)period);
     for (uint32_t t = 0; t < g_nt; t++) {
       if (g_n >= CAP) break;
       Sample *s = &g_buf[g_n];
-      if (diag_sample_named_n(g_names[t], s->a, DEPTH)) { s->thread = t; s->pad = 0; g_n++; } else g_miss[t]++;
+      if (diag_sample_named_n(g_names[t], s->a, DEPTH)) { s->thread = t; s->ms = (uint32_t)(armTicksToNs(armGetSystemTick() - start) / 1000000); g_n++; } else g_miss[t]++;
     }
     if (g_n >= CAP - MAXT || armTicksToNs(armGetSystemTick() - last_flush) > 4000000000ull) { flush(); last_flush = armGetSystemTick(); }
   }
@@ -84,8 +85,8 @@ void sdt_prof_start(void) {
     if (!g_nt) return;
   }
   char map[600];
-  snprintf(g_path, sizeof g_path, "%s/prof.bin", bp_game_root());
-  snprintf(map, sizeof map, "%s/prof.map", bp_game_root());
+  snprintf(g_path, sizeof g_path, "%s/cache/prof.bin", bp_game_root());
+  snprintf(map, sizeof map, "%s/cache/prof.map", bp_game_root());
   remove(g_path);
   FILE *f = fopen(map, "w");
   if (f) {
