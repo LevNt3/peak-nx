@@ -17,6 +17,7 @@ void *__real_memalign(size_t, size_t); void __real_free(void *); void __wrap_fre
 #include <reent.h>
 #include <malloc.h>
 #include <errno.h>
+#include "heap_count.h"
 #define GRAN      0x10000ull
 #define GRANS_MAX (16ull << 30 >> 16)
 extern char *fake_heap_start, *fake_heap_end;
@@ -31,6 +32,9 @@ static int in_arena(const void *p) {
   uintptr_t lo = __atomic_load_n(&g_border, __ATOMIC_ACQUIRE);
   return lo && (uintptr_t)p >= lo && (uintptr_t)p < (uintptr_t)g_gend;
 }
+/* every block of the malloc heap is counted when it is handed out and when it comes back */
+static void *took(void *p) { if (p && !in_arena(p)) hc_add((int64_t)HC_CHUNK(p)); return p; }
+static void  gave(void *p) { if (p) hc_add(-(int64_t)HC_CHUNK(p)); }
 static void *gran_alloc(size_t size, size_t align) {
   const size_t need = (size + GRAN - 1) / GRAN, a = align > GRAN ? align / GRAN : 1;
   if (!need || need > GRANS_MAX || (align & (align - 1))) return NULL;
@@ -96,9 +100,9 @@ static void gran_free(void *p) {
 }
 void *page_alloc(size_t size) {                          /* the engine's commits */
   void *p = size >= GRAN && (size % GRAN == 0 || size >= 16 * GRAN) ? gran_alloc(size, GRAN) : NULL;
-  return p || size >= 16 * GRAN ? p : __real_memalign(0x1000, size);
+  return p || size >= 16 * GRAN ? p : took(__real_memalign(0x1000, size));
 }
-void page_free(void *p) { if (in_arena(p)) gran_free(p); else __real_free(p); }
+void page_free(void *p) { if (in_arena(p)) gran_free(p); else { gave(p); __real_free(p); } }
 
 static unsigned g_failed;
 static size_t   g_largest, g_last;
@@ -218,11 +222,11 @@ void heap_top(void) {
 #define EV(p, n, op) ((void)0)
 #endif
 /* Between the border and malloc's top there may be too little left while the arena has holes: big blocks may use those. */
-void *__wrap_malloc(size_t n) { void *p = __real_malloc(n); if (!p && n >= GRAN / 2) p = gran_alloc(n, GRAN); checked(p, n); EV(p, n, 0); return p; }
+void *__wrap_malloc(size_t n) { void *p = took(__real_malloc(n)); if (!p && n >= GRAN / 2) p = gran_alloc(n, GRAN); checked(p, n); EV(p, n, 0); return p; }
 void *__wrap_calloc(size_t n, size_t s) {
   if (s && n > SIZE_MAX / s) { errno = ENOMEM; return checked(NULL, SIZE_MAX); }
   const size_t z = n * s;
-  void *p = __real_calloc(n, s);
+  void *p = took(__real_calloc(n, s));
   if (!p && z >= GRAN / 2 && z != SIZE_MAX && (p = gran_alloc(z, GRAN))) memset(p, 0, z);
   checked(p, z); EV(p, z, 0); return p;
 }
@@ -236,15 +240,18 @@ void *__wrap_realloc(void *o, size_t n) {
     return p;
   }
   EV(o, 0, 1);
+  const int64_t was = o ? (int64_t)HC_CHUNK(o) : 0;
   void *p = __real_realloc(o, n);
+  if (p) hc_add((int64_t)HC_CHUNK(p) - was);
+  else if (!n) hc_add(-was);                             /* it was a free */
   if (!p && o && n >= GRAN / 2 && (p = gran_alloc(n, GRAN))) {
     const size_t old = malloc_usable_size(o);
-    memcpy(p, o, n < old ? n : old); __real_free(o);
+    memcpy(p, o, n < old ? n : old); gave(o); __real_free(o);
   }
   checked(p, n); EV(p, n, 0); return p;
 }
 void *__wrap_memalign(size_t a, size_t n) {
-  void *p = checked(a >= GRAN ? gran_alloc(n, a) : __real_memalign(a ? a : 8, n), n);
+  void *p = checked(a >= GRAN ? gran_alloc(n, a) : took(__real_memalign(a ? a : 8, n)), n);
   EV(p, n, 0); return p;
 }
 
@@ -293,6 +300,7 @@ void  __wrap_free(void *ptr) {
 #endif
   if (!((uintptr_t)ptr & 0xfff) && !reusable(ptr, size - 8)) return;
   EV(ptr, size - 8, 1);
+  hc_add(-(int64_t)size);
   __real_free(ptr);
 }
 
@@ -318,6 +326,27 @@ void bp_heap_stats(size_t *reach, size_t *total, size_t *gpu, size_t *gpu_peak) 
   *reach = (size_t)((char *)__malloc_av_[2] - fake_heap_start) + g_gused * GRAN;
   *total = (size_t)((g_gend ? g_gend : fake_heap_end) - fake_heap_start);
   *gpu = __atomic_load_n(&g_gpu, __ATOMIC_RELAXED); *gpu_peak = __atomic_load_n(&g_gpu_peak, __ATOMIC_RELAXED);
+}
+
+/* What the driver calls free memory (os_get_available_system_memory): the heap up to the border, less what malloc has
+ * handed out. The same number as Mesa's, without its walk. Only the render thread asks. */
+uint64_t bp_heap_free(void) {
+  static uint64_t walked;
+  const uint64_t now = armGetSystemTick();
+  if (!walked || (hc_stale() && armTicksToNs(now - walked) > 5000000000ull)) {
+    __malloc_lock(_REENT);
+    const struct mallinfo m = mallinfo();
+    const int64_t off = hc_set((uint64_t)m.uordblks);
+    __malloc_unlock(_REENT);
+    debugPrintf("[heap] walked in %llu ms: %llu MB in use, the count was off by %lld KB\n",
+                (unsigned long long)(armTicksToNs(armGetSystemTick() - now) / 1000000), (unsigned long long)m.uordblks >> 20,
+                walked ? (long long)(off / 1024) : 0ll);
+    walked = now ? now : 1;
+  }
+  const uint64_t span = (uint64_t)(fake_heap_end - fake_heap_start);
+  const uint64_t most = (uint64_t)((char *)__malloc_av_[2] - fake_heap_start);
+  const uint64_t used = hc_used(most);
+  return used < span ? span - used : 0;
 }
 
 /* newlib's allocator lock, with its owner visible: diag.c must not stop a thread that has it */
