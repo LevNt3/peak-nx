@@ -55,6 +55,7 @@ namespace PeakNx
 
         public void InitializeAfterSceneLoad()
         {
+            RenderTuning.Boot();
             try
             {
                 if (File.Exists(StatsPath))

@@ -135,6 +135,21 @@ Edit("Assembly-CSharp.dll", mod =>
     }.Reverse()) bil.InsertAfter(bookAnchor, ins);
     bookOnEnable.Body.OptimizeMacros();
 
+    // The Airport mirror is only drawn while it can be seen, and "Medium" renders at 0.5 instead of 0.4 (see RenderTuning.cs).
+    var graphics = platform.Module.GetType("PeakNx.RenderTuning");
+    var mirror = types.Single(t => t.FullName == "Mirror");
+    var late = mirror.Methods.Single(m => m.Name == "LateUpdate").Body;
+    var top = late.Instructions[0]; var mil = late.GetILProcessor();
+    foreach (var n in new[] { "mirrorCamera", "mirrorTransform" })
+    {
+        mil.InsertBefore(top, mil.Create(OpCodes.Ldarg_0));
+        mil.InsertBefore(top, mil.Create(OpCodes.Ldfld, mirror.Fields.Single(f => f.Name == n)));
+    }
+    mil.InsertBefore(top, mil.Create(OpCodes.Call, mod.ImportReference(graphics.Methods.Single(m => m.Name == "Mirror"))));
+    var medium = Code(types.Where(t => t.FullName == "RenderScaleSetting")).Where(x => x.i.OpCode == OpCodes.Ldc_R4 && (float)x.i.Operand == 0.4f).ToList();
+    Expect("medium render scale", medium.Count, 1);
+    medium[0].i.Operand = 0.5f;
+
     if (tags < 15) throw new Exception($"CurrentPlayer.Tags: only {tags} uses found");
     Console.WriteLine($"  CurrentPlayer.Tags: {tags}");
     Expect("player name", name, 1); Expect("Steam screenshot", shot, 1); Expect("achievement checks", ach, 2);
