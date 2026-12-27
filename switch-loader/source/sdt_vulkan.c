@@ -264,6 +264,87 @@ static void pc_maybe_save(void) {
   else pthread_detach(th);
 }
 
+/* NVK on Switch only sets prefersDedicatedAllocation on compressible images above 1 MiB
+ * (nvk_image.c), leaving 640x360 32-bit targets (960 KiB: color, depth, motion vectors)
+ * sub-allocated and uncompressed. Promoting 512 KiB..1 MiB private 2D render targets
+ * lets Unity pass VkMemoryDedicatedAllocateInfo so NVK binds C32_2C / ZF32_2CZ lossless
+ * hardware compression without rebuilding Mesa. */
+#define RT_SLOTS 512
+static uint64_t g_rt[RT_SLOTS];
+static Mutex g_rt_lk;
+
+static void rt_add(uint64_t h) {
+  if (h <= 1) return;
+  mutexLock(&g_rt_lk);
+  uint32_t i = (uint32_t)((h >> 4) * 2654435761u) & (RT_SLOTS - 1), free_i = RT_SLOTS;
+  for (uint32_t n = 0; n < RT_SLOTS; n++, i = (i + 1) & (RT_SLOTS - 1)) {
+    if (g_rt[i] == h) { mutexUnlock(&g_rt_lk); return; }
+    if (g_rt[i] == 1 && free_i == RT_SLOTS) free_i = i;
+    if (g_rt[i] == 0) { g_rt[free_i < RT_SLOTS ? free_i : i] = h; mutexUnlock(&g_rt_lk); return; }
+  }
+  if (free_i < RT_SLOTS) g_rt[free_i] = h;
+  mutexUnlock(&g_rt_lk);
+}
+static void rt_del(uint64_t h) {
+  if (h <= 1) return;
+  mutexLock(&g_rt_lk);
+  uint32_t i = (uint32_t)((h >> 4) * 2654435761u) & (RT_SLOTS - 1);
+  for (uint32_t n = 0; n < RT_SLOTS && g_rt[i]; n++, i = (i + 1) & (RT_SLOTS - 1))
+    if (g_rt[i] == h) { g_rt[i] = 1; break; }
+  mutexUnlock(&g_rt_lk);
+}
+static int rt_has(uint64_t h) {
+  if (h <= 1) return 0;
+  mutexLock(&g_rt_lk);
+  uint32_t i = (uint32_t)((h >> 4) * 2654435761u) & (RT_SLOTS - 1);
+  int found = 0;
+  for (uint32_t n = 0; n < RT_SLOTS && g_rt[i]; n++, i = (i + 1) & (RT_SLOTS - 1))
+    if (g_rt[i] == h) { found = 1; break; }
+  mutexUnlock(&g_rt_lk);
+  return found;
+}
+
+static VkResult VKAPI_CALL b_CreateImage(VkDevice dev, const VkImageCreateInfo *ci,
+                                         const VkAllocationCallbacks *alloc, VkImage *out) {
+  VkResult r = vkCreateImage(dev, ci, alloc, out);
+  const VkImageUsageFlags comp_use = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                     VK_IMAGE_USAGE_STORAGE_BIT;
+  const VkImageCreateFlags bad_flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT |
+                                       VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT |
+                                       VK_IMAGE_CREATE_DISJOINT_BIT;
+  if (r == VK_SUCCESS && ci && ci->tiling == VK_IMAGE_TILING_OPTIMAL && ci->imageType == VK_IMAGE_TYPE_2D &&
+      ci->extent.width >= 320 && ci->extent.height >= 180 && (ci->usage & comp_use) &&
+      !(ci->flags & bad_flags) && ci->format != VK_FORMAT_D32_SFLOAT_S8_UINT &&
+      ci->format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK)
+    rt_add((uint64_t)*out);
+  return r;
+}
+
+static void VKAPI_CALL b_DestroyImage(VkDevice dev, VkImage img, const VkAllocationCallbacks *alloc) {
+  rt_del((uint64_t)img);
+  vkDestroyImage(dev, img, alloc);
+}
+
+static void VKAPI_CALL b_GetImageMemoryRequirements2(VkDevice dev, const VkImageMemoryRequirementsInfo2 *info,
+                                                     VkMemoryRequirements2 *reqs) {
+  vkGetImageMemoryRequirements2(dev, info, reqs);
+  if (!info || !reqs || !rt_has((uint64_t)info->image)) return;
+  const VkDeviceSize sz = reqs->memoryRequirements.size;
+  if (sz < (512u << 10) || sz > (1u << 20)) return;
+  for (VkBaseOutStructure *s = (VkBaseOutStructure *)reqs->pNext; s; s = s->pNext) {
+    if (s->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
+      VkMemoryDedicatedRequirements *d = (VkMemoryDedicatedRequirements *)s;
+      if (!d->prefersDedicatedAllocation) {
+        d->prefersDedicatedAllocation = VK_TRUE;
+        static unsigned n;
+        if (n++ < 16) debugPrintf("[vk] compress-hint: dedicated alloc for %zu KB RT (image=%lx)\n", (size_t)(sz >> 10), (unsigned long)info->image);
+      }
+      break;
+    }
+  }
+}
+
 static PFN_vkVoidFunction VKAPI_CALL b_GetInstanceProcAddr(VkInstance inst, const char *name);
 static PFN_vkVoidFunction VKAPI_CALL b_GetDeviceProcAddr(VkDevice dev, const char *name);
 
@@ -276,6 +357,10 @@ static const struct { const char *name; void *fn; } g_over[] = {
   { "vkGetPhysicalDeviceSurfaceFormatsKHR",   b_GetPhysicalDeviceSurfaceFormatsKHR },
   { "vkQueuePresentKHR",                      b_QueuePresentKHR },
   { "vkCreatePipelineCache",                  b_CreatePipelineCache },
+  { "vkCreateImage",                          b_CreateImage },
+  { "vkDestroyImage",                         b_DestroyImage },
+  { "vkGetImageMemoryRequirements2",          b_GetImageMemoryRequirements2 },
+  { "vkGetImageMemoryRequirements2KHR",       b_GetImageMemoryRequirements2 },
   { "vkGetInstanceProcAddr",                  b_GetInstanceProcAddr },
   { "vkGetDeviceProcAddr",                    b_GetDeviceProcAddr },
 };
