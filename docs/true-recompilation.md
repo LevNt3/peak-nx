@@ -49,6 +49,12 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `fps = 1` — show an on-screen FPS counter (`RenderTuning.cs`).
 - `profile = <hz>` — sample `UnityMain` and `UnityGfxDeviceWorker` (including `libil2cpp.so`) into `cache/prof.bin` and
   `cache/prof.map`, formatted on PC with `tools/recomp/prof.py <dir> --from S --to S`.
+- `gpu_profile = 1` — GPU time per pass in `debug.log`; `2` also counts the vertices, pixels and triangles each pass shades
+  (slows the game a little).
+- `early_z = 0`, `trim_shaders = 0` — turn off two savings that are on by default, to compare (see "Island pass").
+- `render_test = <words>` — picture trade-offs, all off by default: `lod=0.6` (level of detail), `occlusion=1`, `small=1`
+  (tiny objects), `cascades=2`, `shadow=1024`, `upscaler=fsr`, `foliage=1` (foliage and ropes also skip the motion pass).
+- `shader_swap = 1` — use the compute shaders in `switch/peak-nx/shaders/`, made by `tools/recomp/stp_mobile.py`.
 - `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).
 
 ## Changes to the game
@@ -132,6 +138,52 @@ Key findings from the run:
     has more detail than the 640x360 picture can show and may shimmer. Less likely, as they should show up close too: the
     mirror's own shadow map, STP following the glass, depth priming in the mirror camera.
   - A redraw costs about 5 ms of GPU time overclocked (7.8 stock), plus its own shadow pass (2.7 ms stock at `2048`).
+
+## Island pass (December 2026, not run on Switch yet)
+
+Where the time goes, measured on the console before these changes (overclocked, facing the mountain, 640x360 to 720p).
+The GPU needs 48-61 ms, the game thread about 30 ms, so the GPU sets the speed (16-17 fps). Turned away, the GPU needs
+28 ms and the CPU still 30, so the CPU is the next limit, near 30 fps.
+
+| Pass (best mountain window, 48.4 ms) | ms | Draws | Triangles |
+| --- | ---: | ---: | ---: |
+| Depth prepass + main | 18.1 | 2,653 | 2.49M |
+| Shadow map 1536 | 9.1 | 195 | 0.35M |
+| STP upscaler (two parts) | 7.2 | | |
+| Motion vectors (up to 10.5 in other windows) | 4.4 | 549 | 0.28M |
+| Transparent objects | 3.6 | | |
+| 720p effects, interface | 4.5 | | |
+
+On by default, meant to leave the picture as it is:
+
+| Change | Expected (a projection, not a measurement) |
+| --- | --- |
+| `trim_shaders`: depth-only and shadow shaders lose the colour work whose result is thrown away (foliage shadow shader 1562 to 353 instructions) | shadow map about 9 to 4 ms; prepass less |
+| Objects that stand still skip the motion vector pass. Unity works out the same motion from depth; checked in all 87 shaders with this pass: none adds motion of its own (wind included). `GD/FoliageGD` and `W/Peak_Rope` stay, as PEAK's pass for them writes a colour instead of a motion | most of the pass outside foliage |
+| `early_z` for motion vector pipelines that do not write depth | small |
+| Decals report themselves; our own search took ~30 ms of the game thread every 30 frames | fewer regular hitches, not a higher average |
+
+These add up to maybe 5-10 ms of 48-61 at the mountain, if the projections hold. That is about 2-4 fps.
+
+Tests that change the picture (off by default): `foliage=1` removes the rest of the motion pass. `shader_swap = 1` uses
+Unity's own mobile version of STP (15 texture reads instead of 23, projected 2 ms). `lod=0.6` saves only about 6 % of the
+triangles in view and `lod=0.5` about 14 % (computed from the real level), because most of them belong to rocks and vines
+without levels of detail. `occlusion=1` is the one that could hide those rocks; its own cost is unknown.
+
+Looked at and closed: soft shadow quality, probe blending and small lights (0-2 ms in the benchmark), unused vertex outputs
+(NVK drops them), image compression (already on), bounds checks in the driver, compiler flags (`-O2` for Cortex-A57 already;
+no stack trace code), scene searches in the game's own code (none per frame).
+
+Still open: whether the main pass is limited by vertices or by tiny triangles (`gpu_profile = 2` tells), shadow map update
+rate, the heat haze's colour copy (~0.5 ms), physics and animation on the CPU (~7 % each).
+
+Test plan, always at the same mountain spot, 30 s each, with `fps = 1`, `profile = 100`, `gpu_profile = 1`:
+
+1. No test keys. Compare with the table above; look for ghosting on moving objects and wrong shadows on foliage.
+2. `render_test = foliage=1`: are leaves steadier or do they smear?
+3. `shader_swap = 1` alone: is the picture as sharp?
+4. `render_test = occlusion=1`: does anything pop in?
+5. Once with `gpu_profile = 2`, to see what the main pass is limited by.
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 
