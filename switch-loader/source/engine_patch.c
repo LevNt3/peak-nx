@@ -557,6 +557,9 @@ void patch_engine(void) {
   patch_call(0x92b278, 0xa7a0bc, has_file, "level files");
   patch_call(0x92b294, 0xa7a0bc, has_file, "level files");
   patch_word(0x91e914, 0x94056dea, 0x52800000, "level files");        /* LoadSceneOperation::UnloadStreams: mov w0, #0 */
+  /* Baselib_Memory_SetPageStateEx(NoAccess): calls madvise(DONTNEED) immediately before mprotect(PROT_NONE). On Switch
+   * madvise_fake zeroes the pages (1.7% of island UnityMain) right before mprotect unmaps and frees them. mov w0, #0. */
+  patch_word(0x15d8cc4, 0x94130e7b, 0x52800000, "decommit madvise");
 #if MEMPROF
   void engine_mem_install(void (*)(uint32_t, void *)); engine_mem_install(patch_jump);
 #endif
