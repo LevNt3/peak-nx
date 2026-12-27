@@ -116,6 +116,13 @@ Key findings from the run:
   - **Island turned away (W21)**: `28.9 fps` (`34.6 ms/f`, GPU `28.2 ms`, `905` draws / `832k` tris, `UnityMain` `17.7%` / `6.1 ms` GPU fence wait).
   - **Island facing mountain (W18–19 dense foliage, W42–50 steady mountain)**: `16.6–18.5 fps` (`54.1–60.2 ms/f`, GPU `47.0–55.2 ms`, `3,012–3,849` draws / `2.67–2.96M` tris, `UnityMain` `25.9–33.4%` / `14.2–19.6 ms` idle at GPU fence, `UnityGfxDeviceWorker` `56%` idle) — **solidly GPU-bound**.
   - `madvise_fake` dropped to **`0.0%`** (0 samples), proving the patch worked. `lib_burst_generated.so` still had **`0 / 145,798` samples** because `UnityPlayer` is owned by `unity_jni.c`, so `unity_dispatch_int` intercepted `UnityPlayer.loadLibrary` and returned `0` before `jni_fake.c`'s `act_int` check ran (now fixed in `dispatch_int`, pending hardware verification).
+- **Airport mirror flicker (two test builds, not in the source yet)**: raising the NVK compression hint's floor to 768 KiB
+  changed nothing (flickers while moving, fine standing still). Redrawing the mirror every frame within 10 m fixed it up
+  close; beyond 10 m, still every 4th frame, it flickers while moving. About 20 fps in that run, clocks and distance unknown.
+  - The mirror camera has `useCameraRot = 0`: the reflection depends on where the camera is, not on where it looks.
+  - A redraw costs about 5 ms of GPU time overclocked (7.8 stock), plus its own shadow pass (2.7 ms stock at `2048`).
+  - Planned: at any distance, redraw when the camera has moved more than 0.1% of its distance to the glass since the last
+    redraw (under half a pixel of error at 720p), otherwise every 4th frame.
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 
