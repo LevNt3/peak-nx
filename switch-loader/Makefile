@@ -30,6 +30,7 @@ CXXFLAGS = -g -Wall -O2 $(ARCH) $(DEFS) $(INCLUDE) -fno-rtti -fno-exceptions
 ASFLAGS := -g $(ARCH)
 LDFLAGS  = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) \
            -Wl,--wrap,malloc -Wl,--wrap,calloc -Wl,--wrap,realloc -Wl,--wrap,memalign -Wl,--wrap,free \
+           -Wl,--wrap,_malloc_r -Wl,--wrap,_memalign_r -Wl,--wrap,_realloc_r -Wl,--wrap,_free_r \
            -Wl,--wrap,nvMapCreate -Wl,--wrap,nvMapClose -Wl,--wrap,__malloc_lock -Wl,--wrap,__malloc_unlock \
            -Wl,--wrap,os_get_available_system_memory -Wl,--allow-multiple-definition -Wl,--no-relax
 # the SDK archive's index leaves out its Rust members: an indexed copy is linked

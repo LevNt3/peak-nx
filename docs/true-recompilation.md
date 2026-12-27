@@ -166,6 +166,14 @@ On by default, meant to leave the picture as it is:
 | Decals report themselves; our own search took ~30 ms of the game thread every 30 frames | fewer regular hitches; 0.8 ms per frame on average |
 | The driver's "how much memory is free" is counted (`heap_count.h`), no longer found by walking the heap: 27-40 ms on the render thread every 5 seconds, with the heap locked | the other regular hitch gone |
 
+The count is made in newlib's own `_malloc_r`, `_memalign_r`, `_realloc_r` and `_free_r`, under the heap lock; in the
+finished loader nothing else calls them. It matters because Unity stops using a memory type when over 92 % of its budget is
+used and starts again below 90 %: here, when less than about 98 MB is free (the Island had 305 MB or more). A count that
+drifts would move that point. Checked by reading newlib's machine code and with `tests/test_heap_count.c` on a PC, not by
+running newlib; `[heap] walked ... the count was off by N bytes` in `debug.log` says how well it holds on the console. The
+first N may be a small constant (newlib's own padding), later ones should be about 0. Each allocation takes the heap lock
+once more than before; that cost is not measured.
+
 Those two were the only hitches that came back regularly in 172 s of Island profile: 81 and 28 of 30 ms or more. A garbage
 collection stopped the game once, for 40 ms.
 
