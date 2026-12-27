@@ -9,9 +9,6 @@
  * trim_shaders (on unless 0): see spirv_trim.h. Pipelines that write no colour at all (depth prepass, shadow map) get
  *   their fragment shader without the colour. The vertex shader stays as it is, so positions stay bit for bit the same.
  *
- * foliage_motion (on unless 0, an experiment that changes the picture): PEAK's foliage shader writes its lit colour where
- *   the motion vectors belong, on a PC too. With 0 its draws are left out there and it gets the camera's motion like the rock below.
- *
  * shader_swap (off unless 1, an experiment that changes the picture): compute shaders are replaced by <root>/shaders/<sum of
  *   the original>.spv if there is such a file. tools/recomp/stp_mobile.py makes one for the upscaler.
  *
@@ -28,13 +25,13 @@
 #include "bp_root.h"
 #include "spirv_trim.h"
 
-int bp_early_z = 1, bp_trim_shaders = 1, bp_foliage_motion = 1, bp_shader_swap = 0, bp_keep_zcull = 0;
+int bp_early_z = 1, bp_trim_shaders = 1, bp_shader_swap = 0, bp_keep_zcull = 0;
 void *gpu_prof_override(const char *name);
 #define NEXT(fn) ({ static PFN_##fn p_; if (!p_) { void *o_ = gpu_prof_override(#fn); p_ = o_ ? (PFN_##fn)o_ : fn; } p_; })
 
 /* a set of handles; a handle that is made again is set again, so stale ones cannot matter */
 typedef struct { Mutex lk; uint64_t h[1024]; uint32_t v[1024]; uint32_t n; } Set;
-static Set g_passes, g_depth_fs, g_zimg, g_unwanted;
+static Set g_passes, g_depth_fs, g_zimg;
 static void set_put(Set *s, uint64_t h, uint32_t v) {
   mutexLock(&s->lk);
   uint32_t i = 0; while (i < s->n && s->h[i] != h) i++;
@@ -80,16 +77,12 @@ static void find_code(VkShaderModule m, const VkShaderModuleCreateInfo *c) {
     if (*(const uint32_t *)(p + at) == 0x07230203 && *(const uint32_t *)(p + at - 4) == c->codeSize && !memcmp(p + at, c->pCode, c->codeSize < 64 ? c->codeSize : 64)) { g_code_at = at; return; }
   g_code_at = -1; debugPrintf("[vk] trim_shaders: this driver keeps its shaders somewhere else, nothing is trimmed\n");
 }
-static const uint32_t *code_of(VkShaderModule m, uint32_t *size) {
-  if (g_code_at <= 0 || !m) return NULL;
-  const uint32_t *code = (const uint32_t *)((const char *)(uintptr_t)m + g_code_at);
-  *size = code[-1];
-  return code[0] != 0x07230203 || *size & 3 || *size > 4u << 20 ? NULL : code;
-}
 /* The fragment shader without its colour, or null. */
 static VkShaderModule trimmed(VkDevice d, VkShaderModule m) {
-  uint32_t size; const uint32_t *code = code_of(m, &size);
-  if (!code) return VK_NULL_HANDLE;
+  if (g_code_at <= 0 || !m) return VK_NULL_HANDLE;
+  const uint32_t *code = (const uint32_t *)((const char *)(uintptr_t)m + g_code_at);
+  const uint32_t size = code[-1];
+  if (code[0] != 0x07230203 || size & 3 || size > 4u << 20) return VK_NULL_HANDLE;
   uint32_t *w = malloc(size); VkShaderModule out = VK_NULL_HANDLE;
   if (!w) return out;
   memcpy(w, code, size);
@@ -135,22 +128,13 @@ static VkResult VKAPI_CALL t_CreateShaderModule(VkDevice d, const VkShaderModule
   VkShaderModuleCreateInfo other = *c; uint32_t *w = bp_shader_swap ? swapped(c, &other.codeSize) : NULL;
   if (w) { other.pCode = w; c = &other; }
   const VkResult r = vkCreateShaderModule(d, c, a, o);
-  if (!r && !g_code_at) find_code(*o, c);
+  if (!r && !g_code_at && bp_trim_shaders) find_code(*o, c);
   if (!r && bp_early_z) set_put(&g_depth_fs, (uint64_t)*o, (uint32_t)vk_spirv_writes_depth(c->pCode, c->codeSize / 4));
   free(w);
   return r;
 }
 
 static int in_mv_pass(const VkGraphicsPipelineCreateInfo *p) { return p->subpass < 32 && set_get(&g_passes, (uint64_t)p->renderPass) >> p->subpass & 1; }
-/* A motion vector shader that looks into the shadow map (OpImageSampleDref...) works out a lit colour. */
-static int lit_motion(const VkGraphicsPipelineCreateInfo *p) {
-  if (!in_mv_pass(p)) return 0;
-  for (uint32_t i = 0; i < p->stageCount; i++) if (p->pStages[i].stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
-    uint32_t size; const uint32_t *w = code_of(p->pStages[i].module, &size);
-    if (w) for (uint32_t k = 5; k < size / 4 && w[k] >> 16; k += w[k] >> 16) if ((w[k] & 0xffff) == 89 || (w[k] & 0xffff) == 90) return 1;
-  }
-  return 0;
-}
 static int redundant_depth_write(const VkGraphicsPipelineCreateInfo *p) {
   const VkPipelineDepthStencilStateCreateInfo *z = p->pDepthStencilState;
   if (!z || !z->depthTestEnable || !z->depthWriteEnable || z->stencilTestEnable) return 0;
@@ -175,7 +159,6 @@ static VkResult VKAPI_CALL t_CreateGraphicsPipelines(VkDevice d, VkPipelineCache
       z = *p.pDepthStencilState; z.depthWriteEnable = VK_FALSE; p.pDepthStencilState = &z;
       const uint32_t t = ++early; if (t == 1 || t % 50 == 0) debugPrintf("[vk] early_z: %u motion vector pipelines without depth writes\n", t);
     }
-    const int unwanted = !bp_foliage_motion && lit_motion(&p);
     const int fs = bp_trim_shaders && p.stageCount <= 8 ? unseen_colour(&p) : -1;
     if (fs >= 0 && (thin = trimmed(d, p.pStages[fs].module))) {
       memcpy(st, p.pStages, p.stageCount * sizeof *st); st[fs].module = thin; p.pStages = st;
@@ -183,22 +166,10 @@ static VkResult VKAPI_CALL t_CreateGraphicsPipelines(VkDevice d, VkPipelineCache
     }
     const VkResult r = NEXT(vkCreateGraphicsPipelines)(d, c, 1, &p, a, &o[i]);
     if (thin) vkDestroyShaderModule(d, thin, NULL);
-    if (!bp_foliage_motion && r >= 0) { set_put(&g_unwanted, (uint64_t)o[i], (uint32_t)unwanted); if (unwanted) debugPrintf("[vk] foliage_motion: pipeline %lx is not drawn\n", (uint64_t)o[i]); }
     if (r != VK_SUCCESS) { worst = r; if (r < 0) o[i] = VK_NULL_HANDLE; }
   }
   return worst;
 }
-
-/* ---- foliage_motion ---- */
-/* what the command buffer that this thread records has bound: each is recorded by one thread at a time */
-static _Thread_local struct { VkCommandBuffer cb; int skip; } t_bound;
-#define SKIP(cb) (t_bound.skip && t_bound.cb == (cb))
-static void VKAPI_CALL t_BindPipeline(VkCommandBuffer cb, VkPipelineBindPoint at, VkPipeline p) {
-  if (at == VK_PIPELINE_BIND_POINT_GRAPHICS) { t_bound.cb = cb; t_bound.skip = (int)set_get(&g_unwanted, (uint64_t)p); }
-  vkCmdBindPipeline(cb, at, p);
-}
-static void VKAPI_CALL t_DrawIndexed(VkCommandBuffer cb, uint32_t c, uint32_t n, uint32_t fi, int32_t vo, uint32_t fin) { if (!SKIP(cb)) NEXT(vkCmdDrawIndexed)(cb, c, n, fi, vo, fin); }
-static void VKAPI_CALL t_DrawIndexedIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { if (!SKIP(cb)) NEXT(vkCmdDrawIndexedIndirect)(cb, b, o, n, s); }
 
 /* ---- keep_zcull ---- */
 VkImageUsageFlags vk_tweak_image_usage(const VkImageCreateInfo *c) {
@@ -221,11 +192,10 @@ static void VKAPI_CALL t_CopyBufferToImage(VkCommandBuffer b, VkBuffer s, VkImag
 static void VKAPI_CALL t_ClearDepth(VkCommandBuffer b, VkImage d, VkImageLayout l, const VkClearDepthStencilValue *v, uint32_t n, const VkImageSubresourceRange *r) { dst(d, "clear"); vkCmdClearDepthStencilImage(b, d, l, v, n, r); }
 
 void *vk_tweaks_override(const char *name) {
-  static int passes, pipelines, modules, skip; passes = bp_early_z || !bp_foliage_motion; pipelines = passes || bp_trim_shaders; modules = pipelines || bp_shader_swap; skip = !bp_foliage_motion;
+  static int pipelines, modules; pipelines = bp_early_z || bp_trim_shaders; modules = pipelines || bp_shader_swap;
   static const struct { const char *n; void *f; int *on; } T[] = {
-    { "vkCreateRenderPass", t_CreateRenderPass, &passes }, { "vkCreateRenderPass2", t_CreateRenderPass2, &passes }, { "vkCreateRenderPass2KHR", t_CreateRenderPass2, &passes },
+    { "vkCreateRenderPass", t_CreateRenderPass, &bp_early_z }, { "vkCreateRenderPass2", t_CreateRenderPass2, &bp_early_z }, { "vkCreateRenderPass2KHR", t_CreateRenderPass2, &bp_early_z },
     { "vkCreateShaderModule", t_CreateShaderModule, &modules }, { "vkCreateGraphicsPipelines", t_CreateGraphicsPipelines, &pipelines },
-    { "vkCmdBindPipeline", t_BindPipeline, &skip }, { "vkCmdDrawIndexed", t_DrawIndexed, &skip }, { "vkCmdDrawIndexedIndirect", t_DrawIndexedIndirect, &skip },
     { "vkCmdCopyImage", t_CopyImage, &bp_keep_zcull }, { "vkCmdBlitImage", t_BlitImage, &bp_keep_zcull }, { "vkCmdCopyBufferToImage", t_CopyBufferToImage, &bp_keep_zcull },
     { "vkCmdClearDepthStencilImage", t_ClearDepth, &bp_keep_zcull },
   };
