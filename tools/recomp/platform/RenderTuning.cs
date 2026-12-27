@@ -24,6 +24,7 @@ namespace PeakNx
             var g = new GameObject("PeakNx.RenderTuning");
             DontDestroyOnLoad(g);
             CountDecals();
+            Trial.Read();
             g.AddComponent<RenderTuning>();
             if (Environment.GetEnvironmentVariable("PEAKNX_FPS") != null) g.AddComponent<FpsCounter>();
         }
@@ -47,6 +48,7 @@ namespace PeakNx
                 if (scary.isActive != on) scary.SetActive(on);
             }
             if (decal != null && (decals >= 0 ? decal.isActive != decals > 0 : Time.frameCount % 30 == 0)) SyncDecals();
+            Trial.Keep();
         }
 
         // Searching the scene for a decal took 30 ms on the Island, every 30 frames. The projectors report themselves,
@@ -137,6 +139,48 @@ namespace PeakNx
             GeometryUtility.CalculateFrustumPlanes(main, planes);
             float distance = Mathf.Sqrt(b.SqrDistance(main.transform.position));
             mirror.enabled = distance < 40f && GeometryUtility.TestPlanesAABB(planes, b) && Time.frameCount % (distance < 6f ? 2 : 4) == 0;
+        }
+    }
+
+    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr
+    // Experiments that change the picture. Nothing here is on by default.
+    static class Trial
+    {
+        static float lod = 1, lodSet, small = -1;
+        static int cascades, shadow;
+        static bool occlusion, upscale;
+        static UpscalingFilterSelection upscaler;
+
+        public static void Read()
+        {
+            var text = Environment.GetEnvironmentVariable("PEAKNX_RENDER");
+            if (string.IsNullOrEmpty(text)) return;
+            foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var kv = word.Split('=');
+                string key = kv[0], v = kv.Length > 1 ? kv[1] : "";
+                float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float n);
+                if (key == "lod" && n >= 0.2f && n <= 2) lod = n;
+                else if (key == "occlusion") occlusion = n > 0;
+                else if (key == "cascades" && n >= 1 && n <= 4) cascades = (int)n;
+                else if (key == "shadow" && n >= 512 && n <= 2048) shadow = (int)n;
+                else if (key == "small" && n >= 0 && n <= 5) small = n;
+                else if (key == "upscaler" && (v == "fsr" || v == "linear")) { upscale = true; upscaler = v == "fsr" ? UpscalingFilterSelection.FSR : UpscalingFilterSelection.Linear; }
+                else { Debug.Log("[peak-nx] render_test: unknown \"" + word + "\""); continue; }
+                Debug.Log("[peak-nx] render_test: " + word);
+            }
+        }
+
+        // The game's own settings write some of these again later.
+        public static void Keep()
+        {
+            if (lod != 1 && QualitySettings.lodBias != lodSet) QualitySettings.lodBias = lodSet = QualitySettings.lodBias * lod;
+            if (!(GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)) return;
+            if (occlusion && !urp.gpuResidentDrawerEnableOcclusionCullingInCameras) urp.gpuResidentDrawerEnableOcclusionCullingInCameras = true;
+            if (small >= 0 && Mathf.Abs(urp.smallMeshScreenPercentage - small) > 0.001f) urp.smallMeshScreenPercentage = small;
+            if (cascades > 0 && urp.shadowCascadeCount != cascades) urp.shadowCascadeCount = cascades;
+            if (shadow > 0 && urp.mainLightShadowmapResolution != shadow) RenderTuning.ShadowMap(urp, shadow);
+            if (upscale && urp.upscalingFilter != upscaler) urp.upscalingFilter = upscaler;
         }
     }
 
