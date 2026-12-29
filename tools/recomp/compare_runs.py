@@ -3,6 +3,8 @@
 
 usage: compare_runs.py <folder with the new debug.log> [--base FOLDER ...] [--hitches]
        compare_runs.py --baseline [--base FOLDER ...]        what the earlier runs look like, and how far they scatter
+       compare_runs.py <folder> --views                      every view with its name, e.g. 9.2#3 (folder 9, start 2, view 3)
+       compare_runs.py <folder> --same-spot 9.1#2=9.2#3 ...  compare views you know to be the same spot, before=after
 
 The loader writes a line of times per pass every 300 frames. Only such windows are compared that
   - lie on an island, were not cut short by loading, and are not from the benchmark,
@@ -13,6 +15,12 @@ Standing still gives many windows of one view: they count as one. Earlier runs a
 wrote about its graphics settings) and each build gets its own table, the newest first.
 "noise" is how far 9 of 10 earlier views are from the others like them, same build and clock, where nothing changed. A
 difference inside it says nothing. It comes from one or two runs, so the real scatter between runs can be larger.
+With occlusion culling (render_test = occlusion=1) Unity draws indirectly: the GPU decides how much, and the log's triangle
+counts leave those draws out. Such windows are never matched by triangles. Nothing else in the log tells the view reliably
+(the shadow map's workload paired different views in 10 of 19 cases of console/7), so only --same-spot compares them. It
+refuses pairs of another level or clock, views without standing still, and shadow maps that differ by more than half. The
+shadow map's work moves by up to 40 % while standing still, so where it differs there is no verdict on what contains it.
+With gpu_profile = 2 in both runs it also shows what was really shaded.
 --hitches also reads prof.bin (prof.py's needs apply: libil2cpp.sym.so and peak-nx-recomp.elf of that build in the
 folder; a minute per folder).
 The console appends to debug.log, so a new log starts with the old runs: they are recognised and left out.
@@ -27,21 +35,25 @@ ap.add_argument("new", type=Path, nargs="?")
 ap.add_argument("--base", type=Path, action="append", help="default: console/6, 7 and 8")
 ap.add_argument("--baseline", action="store_true")
 ap.add_argument("--hitches", action="store_true")
+ap.add_argument("--views", action="store_true")
+ap.add_argument("--same-spot", nargs="+", default=[], metavar="BEFORE=AFTER")
 
 NEAR, SAME_CLOCK = 0.10, 0.04
 ROW = re.compile(r"\[gpu\]\s+([\d.]+) ms\s+(\d+) x (\d+)\s+color (\d+) x(\d+) depth (\d+) samples \d+( COMPUTE)?: "
                  r"([\d.]+) passes, (\d+) draws, (\d+) k triangles(.*)")
 PASSES = ["depth prepass + main", "shadow map", "motion vectors", "transparent", "upscaler 160x90", "upscaler 80x45",
-          "720p effects", "interface", "everything else"]
+          "720p effects", "interface", "other compute", "everything else"]
+SHADED = re.compile(r"shaded (\d+) k vertices, (\d+) k pixels; (\d+) k triangles on screen")
+COUNTS = ["k vertices shaded", "k pixels shaded", "k triangles on screen"]
 
 
 def kind(w, h, color, n, depth, compute):                  # color 38: the prepass of builds before 17:30 on 27 Dec, a pass of its own
     if compute:
-        return {(160, 90): "upscaler 160x90", (80, 45): "upscaler 80x45"}.get((w, h))
+        return {(160, 90): "upscaler 160x90", (80, 45): "upscaler 80x45"}.get((w, h), "other compute")
     if not color and depth and w == h:
         return "shadow map"
-    if (w, h) == (640, 360) and depth:
-        return "motion vectors" if color == 83 else "depth prepass + main" if n == 2 or color == 38 else "transparent" if color == 122 else None
+    if (w, h) == (640, 360) and depth:                     # no colour: with occlusion culling the prepass is a pass of its own
+        return "motion vectors" if color == 83 else "depth prepass + main" if n in (0, 2) or color == 38 else "transparent" if color == 122 else None
     if (w, h) == (1280, 720):
         return "interface" if depth else "720p effects"
     return None
@@ -51,7 +63,9 @@ class Window:
     def __init__(self, fps, over50, where, line):
         self.fps, self.over50, self.where, self.line = fps, over50, where, line
         self.ms, self.passes = collections.Counter(), collections.Counter()
-        self.draws = self.tris = self.shadow_tris = 0
+        self.draws = self.tris = self.shadow_draws = self.shadow_tris = 0
+        self.indirect = None                               # draws a frame whose size only the GPU knows; None: the log does not say
+        self.shaded = collections.defaultdict(lambda: [0, 0, 0])
         self.count, self.spread = 1, {}
         self.gpu = self.inside = self.ref2 = None
         self.stats = False
@@ -62,21 +76,28 @@ class Window:
         if not k:
             return
         self.ms[k] += ms
-        if color != 38 and ", subpass" not in m[11]:                       # a new loader times subpasses one by one: add them up
+        prepass = k == "depth prepass + main" and n != 2
+        if not prepass and ", subpass" not in m[11]:       # a new loader times subpasses one by one: add them up
             self.passes[k] += float(m[8])
         if k == "depth prepass + main":
             self.draws += int(m[9]); self.tris += int(m[10])
-        if k == "shadow map": self.shadow_tris += int(m[10])
+        if k == "shadow map": self.shadow_draws += int(m[9]); self.shadow_tris += int(m[10])
         if (w, h, color, n, depth) == (1280, 720, 122, 2, 0):
             self.ref2 = ms
-        self.stats |= "shaded" in m[11]
+        if c := SHADED.search(m[11]):
+            self.stats = True
+            self.shaded[k] = [a + int(b) for a, b in zip(self.shaded[k], c.groups())]
 
     def close(self):
         if self.inside:
             self.ms["everything else"] = self.inside - sum(self.ms.values())
 
+    @property
+    def hidden(self):                                      # its triangle count is not what was drawn
+        return self.indirect != 0
+
     def whole(self):                                       # every frame of the window drew the level
-        return (self.where.startswith("Level_") and self.gpu and self.ref2 and self.tris
+        return (self.where.startswith("Level_") and self.gpu and self.ref2 and (self.tris or self.indirect)
                 and all(abs(self.passes[k] - 1) < 0.05 for k in ("depth prepass + main", "upscaler 160x90")))
 
 
@@ -87,7 +108,7 @@ def runs(text, name):
     for i, part in enumerate(parts):
         lines = part.split("\n")
         if i:
-            run = dict(name=f"{name}, start {i}", lines=lines, windows=[], first=first, bench="[bench] ==" in part, heap=[])
+            run = dict(name=f"{name}, start {i}", id=f"{name}.{i}", lines=lines, windows=[], first=first, bench="[bench] ==" in part, heap=[])
             where, w, gpu = "menu", None, False
             for j, l in enumerate(lines):
                 if m := re.search(r"Loading Level: (Level_\d+)", l): where = m[1]
@@ -95,13 +116,17 @@ def runs(text, name):
                 elif m := re.match(r"\[fps\] ([\d.]+) fps over 300 frames; worst \d+ ms; \d+ over 34 ms, (\d+) over 50", l):
                     w = Window(float(m[1]), int(m[2]), where, first + j); run["windows"].append(w)
                 elif m := re.match(r"\[gpu\] a frame: ([\d.]+) ms from first pass to last, ([\d.]+) ms inside", l):
-                    if w and w.gpu is None: w.gpu, w.inside = float(m[1]), float(m[2]); gpu = True
+                    if w and w.gpu is None:
+                        w.gpu, w.inside = float(m[1]), float(m[2]); gpu = True
+                        if x := re.search(r"(\d+) indirect", l): w.indirect = int(x[1])
                     else: gpu = False
                 elif gpu and w and (m := ROW.match(l)): w.row(m)
                 elif m := re.match(r"\[heap\] walked in (\d+) ms: (\d+) MB in use, the count was off by (-?\d+) (KB|bytes)", l):
                     run["heap"].append((int(m[1]), int(m[2]), int(m[3]), m[4], where, len(run["windows"])))
+            run["test"] = [x for pat in NOT_DEFAULT for x in dict.fromkeys(re.findall(pat, part))]
             for w in run["windows"]:
                 w.close()
+                w.run, w.test = run["name"], run["test"]
             out.append(run)
         first += len(lines) - 1
     return out
@@ -115,23 +140,33 @@ def near(a, b, t):
     return b and abs(a - b) <= t * b
 
 
+def same_picture(a, b):
+    if a.hidden or b.hidden:                               # no triangle count: all that is known has to stay the same
+        rest = lambda w: w.gpu - w.ms["shadow map"]
+        return a.hidden and b.hidden and near(a.draws, b.draws, 0.01) and near(rest(a), rest(b), 0.05) and near(a.shadow_tris, b.shadow_tris, 0.5)
+    return near(a.draws, b.draws, 0.01) and near(a.tris, b.tris, 0.01)
+
+
 def views(windows):
     """Neighbouring windows with the same picture become one, with the middle of their values and their spread."""
     out, group = [], []
     for w in windows + [None]:
-        if group and not (w and w.whole() and near(w.draws, group[0].draws, 0.01) and near(w.tris, group[0].tris, 0.01)
-                          and near(w.ref2, group[0].ref2, SAME_CLOCK)):
+        if group and not (w and w.whole() and same_picture(w, group[0]) and near(w.ref2, group[0].ref2, SAME_CLOCK)):
             v = copy.copy(group[len(group) // 2])
             v.ms = collections.Counter({k: statistics.median(x.ms[k] for x in group) for k in PASSES})
-            for k in ("gpu", "fps", "ref2", "shadow_tris"): setattr(v, k, statistics.median(getattr(x, k) for x in group))
-            v.count, v.spread = len(group), {k: max(abs(f(x) - f(v)) for x in group) for k, f in VALUES.items()}
+            for k in ("gpu", "inside", "fps", "ref2", "shadow_draws", "shadow_tris"): setattr(v, k, statistics.median(getattr(x, k) for x in group))
+            v.shaded = {k: [statistics.median(x.shaded[k][i] for x in group) for i in range(3)] for k in PASSES}
+            v.count, v.spread = len(group), {k: max(abs(f(x) - f(v)) for x in group) for k, f in VALUES.items() if f(v) is not None}
             out.append(v); group = []
+            v.id = len(out)
         if w and w.whole(): group.append(w)
     return out
 
 
 def matches(w, pool):
-    return [b for b in pool if b is not w and near(w.ref2, b.ref2, SAME_CLOCK)
+    """The earlier views with the same workload. Only for windows whose triangles are all counted, with the counters off or on in both."""
+    if w.hidden: return []
+    return [b for b in pool if b is not w and not b.hidden and b.stats == w.stats and near(w.ref2, b.ref2, SAME_CLOCK)
             and near(w.draws, b.draws, NEAR) and near(w.tris, b.tris, NEAR)]
 
 
@@ -140,12 +175,13 @@ def clock(w):
 
 
 def view(w):
-    return "1 heavy (2 M triangles and more)" if w.tris >= 2000 else "2 medium" if w.tris >= 1200 else "3 light (under 1.2 M)"
+    return "4 triangles not known (indirect draws)" if w.hidden else "1 heavy (2 M triangles and more)" if w.tris >= 2000 else "2 medium" if w.tris >= 1200 else "3 light (under 1.2 M)"
 
 
 VALUES = {**{p: (lambda w, p=p: w.ms[p]) for p in PASSES},
-          "main, per M triangles": lambda w: 1000 * w.ms["depth prepass + main"] / w.tris,
+          "main, per M triangles": lambda w: None if w.hidden else 1000 * w.ms["depth prepass + main"] / w.tris,
           "shadow, per M triangles": lambda w: 1000 * w.ms["shadow map"] / max(w.shadow_tris, 1),
+          "outside of the passes": lambda w: w.gpu - w.inside, "GPU without shadow map": lambda w: w.gpu - w.ms["shadow map"],
           "GPU, first to last": lambda w: w.gpu, "frame time": lambda w: 1000 / w.fps}
 
 
@@ -163,10 +199,94 @@ def noise(pool):
     return out
 
 
+WITH_SHADOWS = ("shadow map", "GPU, first to last", "frame time")
+
+
+def rows(ok, limit, shadows=True):
+    print(f"  {'ms per frame':24}{'before':>9}{'now':>9}{'change':>9}{'noise':>8}")
+    for k, f in VALUES.items():
+        if any(f(x) is None for w, bs in ok for x in [w, *bs]):
+            print(f"  {k:24}        not known: the triangles of indirect draws are not counted")
+            continue
+        before = statistics.median(statistics.median(map(f, bs)) for _, bs in ok)
+        now = statistics.median(f(w) for w, _ in ok)
+        ch = statistics.median(f(w) - statistics.median(map(f, bs)) for w, bs in ok)
+        n = limit[k]
+        word = "noise not known" if n is None else "" if abs(ch) <= max(n, 0.05, SAME_CLOCK * before) else (
+            "less" if ch < 0 else "MORE") + (" (hint)" if len(ok) < 3 else "")
+        if not shadows and k in WITH_SHADOWS: word = "no verdict, the shadow map had other work"
+        print(f"  {k:24}{before:9.2f}{now:9.2f}{ch:+9.2f}{'?' if n is None else f'{n:.2f}':>8}  {word}")
+
+
+SHADOW_TESTS = ("lod=", "small=", "cascades=", "shadow=")          # these change the shadow map's workload themselves
+
+
+def shadow_test(b, w):
+    return any(t.startswith(SHADOW_TESTS) for t in b.test + w.test)
+
+
+def same_shadows(b, w):
+    return near(w.shadow_draws, b.shadow_draws, NEAR) and near(w.shadow_tris, b.shadow_tris, NEAR)
+
+
+def refuse(b, w):
+    """Why two views said to be the same spot cannot be compared, or None."""
+    if b.where != w.where: return f"another level ({b.where}, {w.where})"
+    if not near(w.ref2, b.ref2, SAME_CLOCK): return f"another clock ({clock(b)}, {clock(w)}; the 720p pass took {b.ref2:.2f} and {w.ref2:.2f} ms)"
+    if b.stats != w.stats: return "gpu_profile = 2 in only one of them: its counters cost time"
+    if b.count < 2 or w.count < 2: return "not standing still: a view needs 2 windows or more in both"
+    if not shadow_test(b, w) and not (0.5 < w.shadow_tris / max(b.shadow_tris, 1) < 2):
+        return f"the shadow maps differ far too much ({b.shadow_tris:.0f} k triangles, {w.shadow_tris:.0f} k): another spot, or another time of day"
+    if not b.hidden and not w.hidden and not any(t.startswith(("lod=", "small=")) for t in b.test + w.test) and not (
+            near(w.draws, b.draws, NEAR) and near(w.tris, b.tris, NEAR)):
+        return f"the main pass drew something else ({b.tris} k triangles, {w.tris} k)"
+    return None
+
+
+def same_spot(pairs, known):
+    print("\n===== the same spot, as you say; the log cannot confirm it")
+    ok = []
+    for p in pairs:
+        names = p.split("=")
+        if len(names) != 2 or not all(n in known for n in names):
+            print(f"  {p}: no such view, --views lists them")
+            continue
+        b, w = (known[n] for n in names)
+        if why := refuse(b, w):
+            print(f"  {p}: NOT COMPARED, {why}")
+            continue
+        ok.append((w, [b]))
+        print(f"  {p}: {b.where}, {clock(b)}, {b.count} and {w.count} windows; GPU {b.gpu:.1f} -> {w.gpu:.1f} ms" +
+              (", a test setting changes the shadow map" if shadow_test(b, w) else "" if same_shadows(b, w) else
+               f"; the shadow map had other work ({b.shadow_tris:.0f} k triangles, {w.shadow_tris:.0f} k)"))
+        print(f"    before: {', '.join(b.test) or 'no test settings'}; after: {', '.join(w.test) or 'no test settings'}")
+    for c in sorted({clock(w) for w, _ in ok}):
+        g = [(w, bs) for w, bs in ok if clock(w) == c]
+        print(f"\n{c}: {len(g)} pairs; noise is only how much the times moved while standing still")
+        rows(g, {k: max((x.spread.get(k, 0) for w, bs in g for x in [w, *bs])) for k in VALUES},
+             all(shadow_test(b, w) or same_shadows(b, w) for w, (b,) in g))
+        if len(g) < 3: print("  fewer than 3 pairs: hints, not results")
+        for i, (w, (b,)) in enumerate(g if all(w.stats for w, _ in g) else []):
+            if not i: print("\n  counted by the GPU, indirect draws included")
+            for k in ("depth prepass + main", "motion vectors", "shadow map"):
+                print(f"  pair {i + 1}, {k:21}" + "; ".join(f"{n} {x:.0f} -> {y:.0f}" for n, x, y in zip(COUNTS, b.shaded[k], w.shaded[k])))
+    if ok and not all(w.stats for w, _ in ok):
+        print("  how much was culled is not known: that takes gpu_profile = 2 in both runs")
+    return bool(ok)
+
+
+def list_views(r):
+    print(f"\nviews of {r['name']}" + (f" ({', '.join(r['test'])})" if r["test"] else ""))
+    print("  name        line windows  level      clock          GPU ms  fps  shadow map: draws, k triangles  main: draws, k triangles")
+    for v in r["views"]:
+        print(f"  {r['id']}#{v.id:<4}{v.line:8}{v.count:8}  {v.where:11}{clock(v):12}{v.gpu:9.1f}{v.fps:5.0f}{v.shadow_draws:19.0f}{v.shadow_tris:15.0f}"
+              f"{v.draws:19}{'not known' if v.hidden else v.tris:>13}")
+
+
 def table(new, build, pool):
     limit, groups = noise(pool), collections.defaultdict(list)
     for w in new:
-        groups[clock(w), view(w)].append((w, matches(w, pool)))
+        if not w.hidden: groups[clock(w), view(w)].append((w, matches(w, pool)))
     said = False
     for (c, v), g in sorted(groups.items()):
         ok = [(w, b) for w, b in g if b]
@@ -177,15 +297,7 @@ def table(new, build, pool):
         used = {id(b): b for _, bs in ok for b in bs}.values()
         print(f"  against {len(used)} earlier views; levels {', '.join(sorted({w.where for w, _ in ok}))} against "
               f"{', '.join(sorted({b.where for b in used}))}")
-        print(f"  {'ms per frame':24}{'before':>9}{'now':>9}{'change':>9}{'noise':>8}")
-        for k, f in VALUES.items():
-            before = statistics.median(statistics.median(map(f, bs)) for _, bs in ok)
-            now = statistics.median(f(w) for w, _ in ok)
-            ch = statistics.median(f(w) - statistics.median(map(f, bs)) for w, bs in ok)
-            n = limit[c][k]
-            word = "noise not known" if n is None else "" if abs(ch) <= max(n, 0.05, SAME_CLOCK * before) else (
-                "less" if ch < 0 else "MORE") + (" (hint)" if len(ok) < 3 else "")
-            print(f"  {k:24}{before:9.2f}{now:9.2f}{ch:+9.2f}{'?' if n is None else f'{n:.2f}':>8}  {word}")
+        rows(ok, limit[c])
         if len(ok) < 3:
             print("  fewer than 3 views: hints, not results")
         said = True
@@ -213,7 +325,18 @@ def check(run):
     if "decals cannot be counted" in text:
         warn.append("decals fell back to searching the scene: the 30 ms hitch every 30 frames is still there")
     if any(w.stats for w in run["windows"]):
-        warn.append("gpu_profile = 2 was on: its counters cost time, do not compare speeds")
+        warn.append("gpu_profile = 2 was on: its counters cost time, so it is only compared with runs that had them too")
+    whole = [w for w in run["windows"] if w.whole()]
+    ind, asked = [w for w in whole if w.hidden], any(t.startswith("occlusion=") and t != "occlusion=0" for t in run["test"])
+    if ind:
+        warn.append(f"{len(ind)} of {len(whole)} island windows hold indirect draws ({min(w.indirect or 0 for w in ind)} to {max(w.indirect or 0 for w in ind)} a frame), "
+                    "their triangles are not in the log: left out of the comparison by workload, use --same-spot")
+    if ind and not asked:
+        warn.append("indirect draws without occlusion=1 in the log: not expected, find out where they come from")
+    if asked and len(ind) < len(whole):
+        warn.append(f"occlusion=1 was set but {len(whole) - len(ind)} of {len(whole)} island windows have no indirect draws: it was not at work there")
+    if any(t.startswith(("lod=", "small=")) for t in run["test"]):
+        warn.append("lod or small changes how much is drawn, so an equal workload is another view: only --same-spot compares this run")
     h = run["heap"]
     print("\nheap walks (island4 and later; older loaders walked every 5 s without a line)")
     for i, (ms, mb, off, unit, where, n) in enumerate(h):
@@ -281,19 +404,20 @@ def main():
     for text, name in sorted(logs, key=lambda x: len(x[0])):       # an appended log repeats the shorter one
         old += runs(text[len(seen):] if seen and text.startswith(seen) else text, name)
         seen = text
-    for r in old:
-        for w in r["windows"]: w.run = r["name"]
     builds = {}                                                    # what the game wrote about its settings: its runs
     print("earlier runs")
     for r in old:
         r["views"] = [] if r["bench"] else views(r["windows"])
-        g = re.findall(r"\[peak-nx\] (graphics set.*)", "\n".join(r["lines"]))
+        text = "\n".join(r["lines"])
+        g = re.findall(r"\[peak-nx\] (graphics set.*)", text)
+        key = "; ".join([g[-1] if g else "says nothing", *(n for n, pat in CHANGES[:-1] if re.search(pat, text)),
+                         *(f"TEST {t}" for t in r["test"]), *(["TEST gpu_profile = 2"] if any(w.stats for w in r["windows"]) else [])])
         good = sum(v.count for v in r["views"])
-        if good: builds.setdefault(g[-1] if g else "says nothing", []).append(r)
+        if any(not v.hidden for v in r["views"]): builds.setdefault(key, []).append(r)
         print(f"  {r['name']:16}{len(r['windows']):4} windows, {good:3} usable" + (
             f", {len(r['views'])} views: {', '.join(f'{n} {c}' for c, n in collections.Counter(map(clock, r['views'])).items())}; "
             f"{', '.join(sorted({w.where for w in r['views']}))}" if good else ", benchmark" if r["bench"] else ""))
-    pools = [(n, [v for r in rs for v in r["views"]]) for n, rs in reversed(builds.items())]
+    pools = [(n, [v for r in rs for v in r["views"] if not v.hidden]) for n, rs in reversed(builds.items())]
     print("\nbuilds with usable windows, the newest first")
     for i, (n, pool) in enumerate(pools): print(f"  {chr(65 + i)}: {', '.join(r['name'] for r in builds[n])}: {n}")
     for i, (n, pool) in enumerate(pools if a.baseline else []):
@@ -306,7 +430,7 @@ def main():
         for k, f in VALUES.items():
             print(f"  {k:24}" + "".join(f"{statistics.median(map(f, g[x])):9.2f}" for x in keys)
                   + "".join(f"{'?' if limit[c][k] is None else f'{limit[c][k]:.2f}':>13}" for c in sorted(limit)))
-    said = True
+    said, new = True, []
     if a.new:
         text = read(a.new)
         for t, _ in sorted(logs, key=lambda x: -len(x[0])):
@@ -320,16 +444,21 @@ def main():
         for r in new:
             print(f"\n===== {r['name']} (line {r['first']} after the old part), {len(r['windows'])} windows of 300 frames")
             if not r["windows"]:
-                print("no frame times: it stopped before the game ran, or the log was cut")
+                print("no frame times: it stopped before the game ran, or the log was cut"); r["views"] = []
                 continue
             warn = check(r)
             if r["bench"]:
-                warn.append("benchmark run: not compared"); good = []
+                warn.append("benchmark run: not compared"); good = r["views"] = []
             else:
-                good = views(r["windows"])
+                good = r["views"] = views(r["windows"])
                 if not good: warn.append("no whole window on an island with GPU times (gpu_profile = 1 is needed): nothing to compare")
-            for i, (_, pool) in enumerate(pools if good else []): said |= table(good, chr(65 + i), pool)
+            by_load = any(not v.hidden for v in good) and not any(t.startswith(("lod=", "small=")) for t in r["test"])
+            for i, (_, pool) in enumerate(pools if by_load else []): said |= table(good, chr(65 + i), pool)
             print("\nwarnings"); print("\n".join("  - " + w for w in warn) or "  none")
+    for r in old + new:
+        if r["views"] and (a.views or any(v.hidden for v in r["views"]) and not a.same_spot): list_views(r)
+    if a.same_spot:
+        said = same_spot(a.same_spot, {f"{r['id']}#{v.id}": v for r in old + new for v in r["views"]})
     if a.hitches:
         print("\nhitches in the profiles")
         for f in base + ([a.new] if a.new and a.new not in base else []): hitches(f)

@@ -207,7 +207,7 @@ Test plan, always at the same mountain spot, 30 s each, with `fps = 1`, `profile
 1. No test keys. Compare with the table above; look for ghosting on moving objects and wrong shadows on foliage.
 2. `render_test = foliage=1`: are leaves steadier or do they smear?
 3. `shader_swap = 1` alone: is the picture as sharp?
-4. `render_test = occlusion=1`: does anything pop in?
+4. `render_test = occlusion=1`: does anything pop in? Is it faster at the same spots, and not slower looking away?
 5. Once with `gpu_profile = 2`, to see what the main pass is limited by.
 
 `tools/recomp/compare_runs.py <folder with the new debug.log>` compares a run with the earlier ones: GPU time per pass, only
@@ -215,6 +215,15 @@ between views with the same clock, draws and triangles, next to how far earlier 
 warns about a drifting heap count, heap walks while playing, test settings and changes that left no trace in the log. In
 heavy views of the last measured build that scatter is large (GPU 8.8 ms, motion vectors 4.7, main pass 4.3), probably from
 moving the camera, so stand still and use at least three spots.
+
+Occlusion culling draws indirectly: the GPU decides how much, and the loader's triangle counts leave those draws out. Such
+windows are never matched by triangles. The shadow map's workload is no substitute (it paired different views in 10 of 19
+cases of console/7), so the same spots have to be visited in both runs, on the same day (the level changes daily) and at the
+same clock. `--views` names every view and `--same-spot 9.1#2=9.2#3` compares two of them. The script refuses another level,
+another clock, views without standing still and clearly different shadow maps. At one spot the GPU time without the shadow
+map moves by only ~0.1 ms, so small differences show, but coming back to a spot is less exact: visit one twice in the first
+run as a control. How much was culled takes `gpu_profile = 2` in both runs (vertices and pixels shaded, triangles left after
+clipping; hidden triangles inside the view still count unless they were culled). Tests: `tools/recomp/test_compare_runs.py`.
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 

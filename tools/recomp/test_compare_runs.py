@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Tests for compare_runs.py on made-up logs (python3 tools/recomp/test_compare_runs.py). Every number here is invented:
+they check how the script reads and refuses, and say nothing about the game. The last class uses the real logs if there."""
+import re, subprocess, sys, tempfile, unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CONSOLE = HERE.parents[1] / "scratch/recomp/console"
+GRAPHICS = "Unity: [peak-nx] graphics set: made up"
+
+
+def window(main=20.0, draws=2000, tris=2000, indirect=0, shadow=(8.0, 200, 340), clock=1.0, fps=20.0, shaded=None, prepass=None, passes=1.0, total=True):
+    """Five seconds of log. Indirect draws are in the draw count, but bring no triangles, as in the loader's gpu_prof.c."""
+    more = lambda k: f", shaded {k[0]} k vertices, {k[1]} k pixels; {k[2]} k triangles on screen" if k else ""
+    row = lambda ms, size, col, n, dep, d, t, end="", comp="", p=1.0: f"[gpu]   {ms:6.2f} ms  {size[0]:4} x {size[1]:<4} color {col} x{n} depth {dep} samples 1{comp}: {p:.1f} passes, {d} draws, {t} k triangles{end}"
+    rows = [row(main, (640, 360), 122, 2, 126, draws, tris, more(shaded), p=passes), row(shadow[0], (1536, 1536), 0, 0, 124, shadow[1], shadow[2], more(shaded and (500, 0, 200))),
+            row(5.5 * clock, (160, 90), 0, 0, 0, 0, 0, comp=" COMPUTE"), row(2.5 * clock, (1280, 720), 122, 2, 0, 1, 0)]
+    ms = main + shadow[0] + 8 * clock
+    if prepass: rows.append(row(prepass, (640, 360), 0, 0, 126, indirect, 0, p=2.0)); ms += prepass
+    return "\n".join([f"[fps] {fps} fps over 300 frames; worst 60 ms; 300 over 34 ms, 9 over 50",
+                      f"[gpu] a frame: {ms + 0.5:.1f} ms from first pass to last, {ms:.1f} ms inside passes, {draws + shadow[1]} draws, {tris + shadow[2]} k triangles" +
+                      (f", {indirect} indirect, 9 dispatches" if total else ""), *rows])
+
+
+def start(*windows, level="Level_7", test=()):
+    lines = ["[boot] === PEAK for Switch, made up ===", GRAPHICS, *(f"Unity: [peak-nx] render_test: {t}" for t in test), f"Unity: Loading Level: {level}", *windows]
+    return "\n".join(lines) + "\n"
+
+
+HID = dict(draws=900, tris=5, indirect=700, main=12.0, prepass=3.0)      # what a window looks like with occlusion culling
+
+
+class Made(unittest.TestCase):
+    def run_it(self, base, new, *args):
+        with tempfile.TemporaryDirectory() as d:
+            for n, t in (("b", base), ("n", base + new)):
+                (Path(d) / n).mkdir(); (Path(d) / n / "debug.log").write_text(t)
+            p = subprocess.run([sys.executable, "-B", str(HERE / "compare_runs.py"), f"{d}/n", "--base", f"{d}/b", *args], capture_output=True, text=True)
+        self.assertNotIn("Traceback", p.stderr)
+        return p.stdout + p.stderr
+
+    def value(self, out, name):                            # of the last table: the pairs come last
+        return re.findall(rf"(?m)^  {re.escape(name)} +(.*)$", out)[-1].split()
+
+    base = start(*[window()] * 3)
+
+    def test_direct_runs_still_compare(self):
+        out = self.run_it(self.base, start(*[window(main=15.0)] * 3))
+        self.assertIn("1 with a like one in build A", out)
+        self.assertEqual(self.value(out, "depth prepass + main")[:3], ["20.00", "15.00", "-5.00"])
+
+    def test_indirect_is_never_matched_by_triangles(self):
+        # even when the triangles that are counted happen to fit an earlier view
+        out = self.run_it(self.base, start(*[window(indirect=700, main=10.0)] * 3, test=["occlusion=1"]))
+        self.assertNotIn("like one in build", out); self.assertNotIn("less", out)
+        self.assertIn("3 of 3 island windows hold indirect draws", out); self.assertIn("no comparison was possible", out)
+        self.assertIn("not known", out)
+
+    def test_indirect_in_an_earlier_run_is_no_reference(self):
+        occ = start(*[window(indirect=700, main=10.0)] * 3, test=["occlusion=1"])
+        out = self.run_it(occ, start(*[window()] * 3))
+        self.assertNotIn("like one in build", out); self.assertIn("no comparison was possible", out)
+
+    def test_same_spot(self):
+        new = start(*[window()] * 3) + start(*[window(**HID)] * 3, test=["occlusion=1"])
+        out = self.run_it(self.base, new, "--same-spot", "n.1#1=n.2#1")
+        self.assertEqual(self.value(out, "depth prepass + main")[:3], ["20.00", "15.00", "-5.00"])      # the separate prepass is counted in
+        self.assertIn("less (hint)", out); self.assertIn("not known: the triangles of indirect", out)
+        self.assertIn("how much was culled is not known", out)
+
+    def test_counters(self):
+        a, b = window(shaded=(3000, 400, 900)), window(**HID, shaded=(1200, 390, 500))
+        out = self.run_it(self.base, start(*[a] * 2) + start(*[b] * 2, test=["occlusion=1"]), "--same-spot", "n.1#1=n.2#1")
+        self.assertIn("k vertices shaded 3000 -> 1200", out); self.assertIn("k triangles on screen 900 -> 500", out)
+        self.assertNotIn("like one in build A", out.replace("0 with a like one in build A", ""))       # counters on: not against runs without
+
+    def refused(self, a, b, why, la="Level_7", lb="Level_7"):
+        out = self.run_it(self.base, start(*a, level=la) + start(*b, level=lb, test=["occlusion=1"]), "--same-spot", "n.1#1=n.2#1")
+        self.assertIn("NOT COMPARED, " + why, out); self.assertNotIn("before", out.split("===== the same spot")[1].split("\nkeep")[0])
+        self.assertIn("no comparison was possible", out)
+
+    def test_refusals(self):
+        a, b = [window()] * 2, [window(**HID)] * 2
+        self.refused(a, b, "another level", lb="Level_8")
+        self.refused(a, [window(**HID, clock=1.5)] * 2, "another clock")
+        self.refused(a, [window(**HID, shaded=(1, 1, 1))] * 2, "gpu_profile = 2 in only one")
+        self.refused(a, b[:1], "not standing still")
+        self.refused(a, [window(**HID, shadow=(8.0, 200, 900))] * 2, "the shadow maps differ")
+        self.refused(a, [window(draws=900, tris=900)] * 2, "the main pass drew something else")
+
+    def test_other_shadow_work_takes_the_verdict_from_the_total(self):
+        new = start(*[window()] * 2) + start(*[window(**HID, shadow=(4.0, 200, 250))] * 2, test=["occlusion=1"])
+        out = self.run_it(self.base, new, "--same-spot", "n.1#1=n.2#1")
+        for n in ("shadow map", "GPU, first to last", "frame time"): self.assertIn("no verdict", " ".join(self.value(out, n)))
+        self.assertIn("less", self.value(out, "GPU without shadow map"))
+
+    def test_unknown_view(self):
+        self.assertIn("no such view", self.run_it(self.base, start(*[window()] * 2), "--same-spot", "n.1#1=n.9#9"))
+
+    def test_occlusion_that_did_not_start_and_indirect_unasked(self):
+        self.assertIn("it was not at work there", self.run_it(self.base, start(*[window()] * 3, test=["occlusion=1"])))
+        self.assertIn("indirect draws without occlusion=1", self.run_it(self.base, start(*[window(indirect=700)] * 3)))
+
+    def test_a_log_without_the_indirect_count_is_not_trusted(self):
+        out = self.run_it(self.base, start(*[window(total=False)] * 3))
+        self.assertNotIn("like one in build", out)
+
+    def test_test_settings_are_no_reference_for_the_default(self):
+        out = self.run_it(self.base + start(*[window()] * 3, test=["foliage=1"]), start(*[window()] * 3))
+        self.assertIn("TEST foliage=1", out); self.assertEqual(out.count("1 with a like one"), 2)       # two builds, kept apart
+        self.assertNotIn("like one in build", self.run_it(self.base, start(*[window()] * 3, test=["lod=0.6"])))
+
+
+@unittest.skipUnless((CONSOLE / "7/debug.log").exists(), "no logs from the console here")
+class Real(unittest.TestCase):
+    def run_it(self, *args):
+        p = subprocess.run([sys.executable, "-B", str(HERE / "compare_runs.py"), *map(str, args)], capture_output=True, text=True)
+        self.assertNotIn("Traceback", p.stderr)
+        return p.stdout + p.stderr
+
+    def test_baseline(self):
+        out = self.run_it("--baseline", "--base", CONSOLE / "6", "--base", CONSOLE / "7")
+        self.assertIn("22.27    13.99     7.90", out); self.assertIn("57.10    41.10    30.80", out)
+        self.assertNotIn("not known", out)
+
+    def test_a_run_against_itself(self):
+        out = self.run_it("--baseline", "--base", CONSOLE / "7", "--same-spot", "7.5#15=7.5#15")
+        self.assertIn("+0.00", out); self.assertNotIn("less", out.split("===== the same spot")[1].split("fewer")[0]); self.assertNotIn("MORE", out)
+
+    def test_different_views_are_refused(self):
+        out = self.run_it("--baseline", "--base", CONSOLE / "7", "--same-spot", "7.5#15=7.6#10", "7.5#15=7.5#18", "7.6#5=7.6#12")
+        self.assertIn("another level", out); self.assertEqual(out.count("NOT COMPARED"), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
