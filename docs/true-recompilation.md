@@ -57,6 +57,7 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
   `haze=1` changes nothing you can see: it draws the heat haze at strength 0 again, to compare.
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
   `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`.
+  A word whose name is also in `render_test`, or that is on already, is left out, with a line in the log.
 - `shader_swap = 1` — use the compute shaders in `switch/peak-nx/shaders/`, made by `tools/recomp/stp_mobile.py`.
 - `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).
 
@@ -222,6 +223,9 @@ Test plan, with `fps = 1` and `gpu_profile = 1`:
 `compare_runs.py` prints a table per word of the `ab` run. Each part is compared only with the parts without the word right before
 and after it, so sun, clock and spot are the same; parts where the view moved are left out. The noise column is how much
 the parts without any word differ from each other. `early_z` and `trim_shaders` are set at the start and cannot be switched this way.
+
+`dotnet run -c Release` in `tools/recomp/platform/tests/` checks on a PC, with stand-ins for Unity, that the haze pass follows the
+weather and that every word puts the old state back: at the end, when the view moves, and when the level changes halfway.
 
 `tools/recomp/compare_runs.py <folder with the new debug.log>` compares a run with the earlier ones: GPU time per pass, only
 between views with the same clock, draws and triangles, next to how far earlier views scatter without any change. It also

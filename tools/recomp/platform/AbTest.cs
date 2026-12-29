@@ -5,6 +5,7 @@
 // Both sides see the same place, sun and clock. Settings of the loader (early_z, trim_shaders, ...) cannot be switched here.
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using UnityEngine;
@@ -22,78 +23,104 @@ namespace PeakNx
 
         static bool OnIsland => SceneManager.GetActiveScene().name.Contains("Level_") && Camera.main != null;
 
-        IEnumerator Start()
+        static Action undo;             // puts back what the current part has switched
+
+        void OnEnable() => StartCoroutine(Run());
+        void OnDisable() { StopAllCoroutines(); Restore(); }       // a stopped coroutine does not clean up after itself
+
+        static void Restore()
         {
-            var words = (Environment.GetEnvironmentVariable("PEAKNX_AB") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (words.Length == 0) yield break;
-            while (true)
+            var u = undo;
+            undo = null; Now = "";
+            u?.Invoke();
+        }
+
+        static IEnumerator Run()
+        {
+            var words = new List<string>((Environment.GetEnvironmentVariable("PEAKNX_AB") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            while (words.Count > 0)
             {
-                if (!OnIsland) { Now = ""; yield return null; continue; }
-                foreach (var word in words)
+                if (!OnIsland) { yield return null; continue; }
+                foreach (var word in words.ToArray())
                 {
-                    yield return Part(null);
-                    yield return Part(word);
+                    yield return Part(null, null);
+                    yield return Part(word, words);
                 }
             }
         }
 
-        static IEnumerator Part(string word)
+        static IEnumerator Part(string word, List<string> words)
         {
             if (!OnIsland) yield break;
-            Action undo = null;
+            var scene = SceneManager.GetActiveScene();
             if (word != null)
             {
                 try { undo = Change(word); }
                 catch (Exception e) { Debug.Log($"[peak-nx] ab: {word}: {e}"); }
-                if (undo == null) { Debug.Log($"[peak-nx] ab: cannot switch \"{word}\""); yield break; }
+                if (undo == null)
+                {
+                    Debug.Log($"[peak-nx] ab: left out \"{word}\": unknown, on already, or in render_test as well");
+                    words.Remove(word);
+                    yield break;
+                }
             }
-            Now = word ?? "base";
-            for (int i = 0; i < Settle; i++) yield return null;
-            var cam = Camera.main;
-            if (cam != null)
+            try
             {
-                Vector3 at = cam.transform.position; Quaternion facing = cam.transform.rotation;
-                float away = 0, turned = 0, start = Time.realtimeSinceStartup;
-                int n = 0;
-                peaknx_mark("");
-                while (n < Measure)
+                Now = word ?? "base";
+                for (int i = 0; i < Settle; i++)
                 {
                     yield return null;
-                    if (cam == null || !OnIsland) break;
-                    n++;
+                    if (!OnIsland || SceneManager.GetActiveScene() != scene) yield break;
+                }
+                var cam = Camera.main;
+                Vector3 at = cam.transform.position; Quaternion facing = cam.transform.rotation;
+                float away = 0, turned = 0, start = Time.realtimeSinceStartup;
+                peaknx_mark("");
+                for (int n = 0; n < Measure; n++)
+                {
+                    yield return null;
+                    if (cam == null || !OnIsland || SceneManager.GetActiveScene() != scene) yield break;
                     away = Mathf.Max(away, Vector3.Distance(at, cam.transform.position));
                     turned = Mathf.Max(turned, Quaternion.Angle(facing, cam.transform.rotation));
                 }
-                if (n == Measure)
-                {
-                    var angles = facing.eulerAngles;
-                    peaknx_mark(FormattableString.Invariant(
-                        $"ab {Now}: {(Time.realtimeSinceStartup - start) / n * 1000:F2} ms a frame, moved {away:F2} m {turned:F1} deg, at {at.x:F1} {at.y:F1} {at.z:F1} facing {angles.y:F0} {angles.x:F0}"));
-                }
+                var angles = facing.eulerAngles;
+                peaknx_mark(FormattableString.Invariant(
+                    $"ab {Now}: {(Time.realtimeSinceStartup - start) / Measure * 1000:F2} ms a frame, moved {away:F2} m {turned:F1} deg, at {at.x:F1} {at.y:F1} {at.z:F1} facing {angles.y:F0} {angles.x:F0}"));
             }
-            undo?.Invoke();
+            finally { Restore(); }
         }
 
-        // Switches one thing on and returns how to switch it back, or null.
+        // Switches one thing on and returns how to switch it back; null if that would measure nothing.
         static Action Change(string word)
         {
             var kv = word.Split('=');
-            if (kv.Length != 2 || !(GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)) return null;
-            float.TryParse(kv[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float n);
+            // render_test sets its values again every frame and would undo ours, or add to it.
+            if (kv.Length != 2 || Trial.Used.Contains(kv[0]) || !(GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)) return null;
+            if (!float.TryParse(kv[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float n)) return null;
             switch (kv[0])
             {
-                case "haze": Trial.Haze = true; return () => Trial.Haze = false;                              // the empty haze, as in PEAK
-                case "still": RenderTuning.StillMotion(true); return () => RenderTuning.StillMotion(false);   // motion pass for still objects, as in PEAK
-                case "foliage": RenderTuning.LeafMotion(false); return () => RenderTuning.LeafMotion(true);
-                case "occlusion":
-                    urp.gpuResidentDrawerEnableOcclusionCullingInCameras = true;
-                    return () => urp.gpuResidentDrawerEnableOcclusionCullingInCameras = false;
-                case "lod" when n > 0: { float o = QualitySettings.lodBias; QualitySettings.lodBias = o * n; return () => QualitySettings.lodBias = o; }
-                case "small": { float o = urp.smallMeshScreenPercentage; urp.smallMeshScreenPercentage = n; return () => urp.smallMeshScreenPercentage = o; }
-                case "cascades" when n >= 1 && n <= 4: { int o = urp.shadowCascadeCount; urp.shadowCascadeCount = (int)n; return () => urp.shadowCascadeCount = o; }
-                case "shadow" when n >= 512 && n <= 2048: { int o = urp.mainLightShadowmapResolution; RenderTuning.ShadowMap(urp, (int)n); return () => RenderTuning.ShadowMap(urp, o); }
+                case "haze" when n == 1: return Set(() => Trial.Haze, v => Trial.Haze = v, true);       // the empty haze, as in PEAK
+                case "still" when n == 1: return RenderTuning.Motion(false, true);                      // motion pass for still objects, as in PEAK
+                case "foliage" when n == 1: return RenderTuning.Motion(true, false);
+                case "occlusion" when n == 0 || n == 1:
+                    return Set(() => urp.gpuResidentDrawerEnableOcclusionCullingInCameras, v => urp.gpuResidentDrawerEnableOcclusionCullingInCameras = v, n > 0);
+                case "lod" when n >= 0.2f && n <= 2: return Set(() => QualitySettings.lodBias, v => QualitySettings.lodBias = v, QualitySettings.lodBias * n);
+                case "small" when n >= 0 && n <= 5: return Set(() => urp.smallMeshScreenPercentage, v => urp.smallMeshScreenPercentage = v, n);
+                case "cascades" when n >= 1 && n <= 4: return Set(() => urp.shadowCascadeCount, v => urp.shadowCascadeCount = v, (int)n);
+                case "shadow" when n >= 512 && n <= 2048: return Set(() => urp.mainLightShadowmapResolution, v => RenderTuning.ShadowMap(urp, v), (int)n);
                 default: return null;
             }
+        }
+
+        // The old value comes back, unless the game's settings menu has written another one in the meantime.
+        static Action Set<T>(Func<T> get, Action<T> set, T value)
+        {
+            var same = EqualityComparer<T>.Default;
+            T old = get();
+            if (same.Equals(old, value)) return null;
+            set(value);
+            T ours = get();
+            return () => { if (same.Equals(get(), ours)) set(old); };
         }
     }
 }

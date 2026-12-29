@@ -35,7 +35,13 @@ namespace PeakNx
         }
 
         void OnEnable() => SceneManager.sceneLoaded += OnSceneLoaded;
-        void OnDisable() => SceneManager.sceneLoaded -= OnSceneLoaded;
+        void OnDisable()
+        {
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+            // Nobody watches the two effects any more: always on, as PEAK has them.
+            if (scary != null) scary.SetActive(true);
+            if (haze != null) haze.SetActive(true);
+        }
         static void OnSceneLoaded(Scene s, LoadSceneMode m) { SyncDecals(); StaticMotion(); }
 
         // A material whose motion vector pass is switched on is drawn in that pass even when the object stands still. Unity's
@@ -44,22 +50,36 @@ namespace PeakNx
         // still objects go through the pass once more, only to write the camera's motion that is there already.
         // Two shaders are left alone: their pass writes the lit colour instead of motion, on a PC too (Trial: foliage).
         internal static bool AllMotion;
-        static readonly List<Material> still = new List<Material>(), leaves = new List<Material>();     // for AbTest
-        internal static void StillMotion(bool on) { foreach (var m in still) if (m != null) m.SetShaderPassEnabled("MotionVectors", on); }
-        internal static void LeafMotion(bool on) { foreach (var m in leaves) if (m != null) m.SetShaderPassEnabled("MotionVectors", on); }
+        const string MotionPass = "MotionVectors";
+        static readonly HashSet<Material> still = new HashSet<Material>(), leaves = new HashSet<Material>();     // for Motion()
+        static bool Leaf(Material m) => !AllMotion && (m.shader.name == "GD/FoliageGD" || m.shader.name == "W/Peak_Rope");
         static void StaticMotion()
         {
             int n = 0;
-            still.RemoveAll(m => m == null); leaves.RemoveAll(m => m == null);
+            still.RemoveWhere(m => m == null); leaves.RemoveWhere(m => m == null);
             foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
             {
-                if (m.shader == null || !m.GetShaderPassEnabled("MotionVectors")) continue;
-                if (!AllMotion && (m.shader.name == "GD/FoliageGD" || m.shader.name == "W/Peak_Rope")) { if (!leaves.Contains(m)) leaves.Add(m); continue; }
-                m.SetShaderPassEnabled("MotionVectors", false);
+                if (m.shader == null || !m.GetShaderPassEnabled(MotionPass)) continue;
+                if (Leaf(m)) { leaves.Add(m); continue; }
+                m.SetShaderPassEnabled(MotionPass, false);
                 still.Add(m);
                 n++;
             }
             if (n > 0) Debug.Log($"[peak-nx] {n} materials no longer draw motion vectors of things that stand still");
+        }
+
+        // AbTest: switches the pass for the materials above and returns how to go back. The game copies materials while it
+        // runs, and a copy keeps the state of that moment, so those that appear meanwhile go back as well.
+        internal static Action Motion(bool leaf, bool on)
+        {
+            var before = new HashSet<Material>();
+            foreach (var m in Resources.FindObjectsOfTypeAll<Material>()) if (m.GetShaderPassEnabled(MotionPass) == on) before.Add(m);
+            foreach (var m in leaf ? leaves : still) if (m != null) m.SetShaderPassEnabled(MotionPass, on);
+            return () =>
+            {
+                foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
+                    if (m.shader != null && m.GetShaderPassEnabled(MotionPass) == on && !before.Contains(m) && Leaf(m) == leaf) m.SetShaderPassEnabled(MotionPass, !on);
+            };
         }
 
         void Update()
@@ -195,6 +215,7 @@ namespace PeakNx
         static int cascades, shadow;
         static bool occlusion, upscale;
         internal static bool Haze;
+        internal static readonly HashSet<string> Used = new HashSet<string>();      // AbTest leaves these alone
         static UpscalingFilterSelection upscaler;
 
         public static void Read()
@@ -215,6 +236,7 @@ namespace PeakNx
                 else if (key == "small" && n >= 0 && n <= 5) small = n;
                 else if (key == "upscaler" && (v == "fsr" || v == "linear")) { upscale = true; upscaler = v == "fsr" ? UpscalingFilterSelection.FSR : UpscalingFilterSelection.Linear; }
                 else { Debug.Log("[peak-nx] render_test: unknown \"" + word + "\""); continue; }
+                Used.Add(key);
                 Debug.Log("[peak-nx] render_test: " + word);
             }
         }

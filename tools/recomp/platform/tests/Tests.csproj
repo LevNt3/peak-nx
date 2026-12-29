@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- dotnet run -c Release: AbTest.cs and RenderTuning.cs against stand-ins for Unity, on a PC. Needs gcc, no Unity. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>CS0649;CS0067;CS0169;CS0660;CS0661;CS8632</NoWarn>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <BaseIntermediateOutputPath>../../../../scratch/recomp/tests/obj/</BaseIntermediateOutputPath>
+    <OutputPath>../../../../scratch/recomp/tests/bin/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs;../AbTest.cs;../RenderTuning.cs" />
+  </ItemGroup>
+  <Target Name="Mark" AfterTargets="Build">
+    <Exec Command="gcc -shared -fPIC -o &quot;$(OutDir)libpeaknx.so&quot; mark.c" />
+  </Target>
+</Project>
