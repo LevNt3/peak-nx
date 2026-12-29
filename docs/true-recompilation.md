@@ -54,6 +54,9 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `early_z = 0`, `trim_shaders = 0` — turn off two savings that are on by default, to compare (see "Island pass").
 - `render_test = <words>` — picture trade-offs, all off by default: `lod=0.6` (level of detail), `occlusion=1`, `small=1`
   (tiny objects), `cascades=2`, `shadow=1024`, `upscaler=fsr`, `foliage=1` (foliage and ropes also skip the motion pass).
+  `haze=1` changes nothing you can see: it draws the heat haze at strength 0 again, to compare.
+- `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
+  `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`.
 - `shader_swap = 1` — use the compute shaders in `switch/peak-nx/shaders/`, made by `tools/recomp/stp_mobile.py`.
 - `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).
 
@@ -163,6 +166,7 @@ On by default, meant to leave the picture as it is:
 | `trim_shaders`: depth-only and shadow shaders lose the colour work whose result is thrown away (foliage shadow shader 1562 to 353 instructions) | shadow map about 9 to 4 ms; prepass less |
 | Objects that stand still skip the motion vector pass. Unity works out the same motion from depth; checked in all 87 shaders with this pass: none adds motion of its own (wind included). `GD/FoliageGD` and `W/Peak_Rope` stay, as PEAK's pass for them writes a colour instead of a motion | most of the pass outside foliage |
 | `early_z` for motion vector pipelines that do not write depth | small |
+| The heat haze pass runs only while there is haze: only the Mesa and Caldera weather has any, elsewhere it copied the 720p picture to itself. Off below half a pixel of movement | about 2 ms at stock clocks (27 December benchmark: a full-screen pass from 5.84 to 3.95 ms), about 1.3 overclocked |
 | Decals report themselves; our own search took ~30 ms of the game thread every 30 frames | fewer regular hitches; 0.8 ms per frame on average |
 | The driver's "how much memory is free" is counted (`heap_count.h`), no longer found by walking the heap: 27-40 ms on the render thread every 5 seconds, with the heap locked | the other regular hitch gone |
 
@@ -177,7 +181,7 @@ once more than before; that cost is not measured.
 Those two were the only hitches that came back regularly in 172 s of Island profile: 81 and 28 of 30 ms or more. A garbage
 collection stopped the game once, for 40 ms.
 
-These add up to maybe 5-10 ms of 48-61 at the mountain, if the projections hold. That is about 2-4 fps.
+These add up to maybe 6-11 ms of 48-61 at the mountain, if the projections hold. That is about 2-4 fps.
 
 Tests that change the picture (off by default): `foliage=1` removes the rest of the motion pass. `shader_swap = 1` uses
 Unity's own mobile version of STP (15 texture reads instead of 23, projected 2 ms). `lod=0.6` saves only about 6 % of the
@@ -199,16 +203,25 @@ before the same frame is drawn, and regroups objects when a material changes. So
 items keep their real motion. PEAK's nine particle effects and few meshes set to "no motion" are transparent and never were in
 this pass. `tools/recomp/check_motion.py` repeats the check after a PEAK update.
 
-Still open: whether the main pass is limited by vertices or by tiny triangles (`gpu_profile = 2` tells), shadow map update
-rate, the heat haze's colour copy (~0.5 ms).
+Still open: whether the main pass is limited by vertices or by tiny triangles (`gpu_profile = 2` tells) and the shadow map
+update rate. PEAK's other full-screen effects were checked for passes that do nothing; none is left. Writing the final picture
+straight to the screen after STP could save about 0.7 ms at stock clocks, but means patching URP; not done.
 
-Test plan, always at the same mountain spot, 30 s each, with `fps = 1`, `profile = 100`, `gpu_profile = 1`:
+Measuring costs little: `gpu_profile = 1` takes about 0.5 % of the render thread, which is idle more than half of the time.
 
-1. No test keys. Compare with the table above; look for ghosting on moving objects and wrong shadows on foliage.
-2. `render_test = foliage=1`: are leaves steadier or do they smear?
-3. `shader_swap = 1` alone: is the picture as sharp?
-4. `render_test = occlusion=1`: does anything pop in? Is it faster at the same spots, and not slower looking away?
-5. Once with `gpu_profile = 2`, to see what the main pass is limited by.
+Test plan, with `fps = 1` and `gpu_profile = 1`:
+
+1. One start with `ab = haze=1 still=1 occlusion=1`. Stand still for 90 seconds facing the mountain, again at two other spots and
+   once looking away. Each part takes about 8 seconds at 18 fps; the fps counter shows which one is on. `haze` and `still`
+   bring back what this build saves, so for them "more" means the change works. `occlusion` should be "less" to be worth it.
+2. One start without `ab`, for the real frame rate: look for ghosting on moving objects, wrong shadows on foliage, and
+   haze in a desert.
+3. `shader_swap = 1` alone, and `foliage=1`: is the picture as sharp, are leaves steadier or do they smear?
+4. If `occlusion` helps: play with it, does anything pop in? And `gpu_profile = 2` once, for what limits the main pass.
+
+`compare_runs.py` prints a table per word of the `ab` run. Each part is compared only with the parts without the word right before
+and after it, so sun, clock and spot are the same; parts where the view moved are left out. The noise column is how much
+the parts without any word differ from each other. `early_z` and `trim_shaders` are set at the start and cannot be switched this way.
 
 `tools/recomp/compare_runs.py <folder with the new debug.log>` compares a run with the earlier ones: GPU time per pass, only
 between views with the same clock, draws and triangles, next to how far earlier views scatter without any change. It also
