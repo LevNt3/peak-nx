@@ -12,10 +12,13 @@ namespace PeakNx
     public sealed class RenderTuning : MonoBehaviour
     {
         static readonly int Strength = Shader.PropertyToID("_Strength");
+        static readonly int Haze = Shader.PropertyToID("_GlobalHazeAmount"), HazeDistort = Shader.PropertyToID("_Noise_Distort_Amount");
         static readonly Plane[] planes = new Plane[6];
         static UniversalRenderPipelineAsset done;
         static ScriptableRendererFeature scary;
         static Material scaryMaterial;
+        static ScriptableRendererFeature haze;
+        static Material hazeMaterial;
         static DecalRendererFeature decal;
         static int decals = -1;                 // active decal projectors; -1: cannot be counted, search for them
 
@@ -60,14 +63,27 @@ namespace PeakNx
                 try { Apply(urp); }
                 catch (Exception e) { Debug.Log("[peak-nx] graphics settings: " + e); }
             }
+            if (decal != null && (decals >= 0 ? decal.isActive != decals > 0 : Time.frameCount % 30 == 0)) SyncDecals();
+            Trial.Keep();
+        }
+
+        // After the game has set its values for this frame.
+        void LateUpdate()
+        {
             // PEAK's "scary" full-screen effect is drawn at strength 0 all the time: 2 ms a frame for nothing.
             if (scary != null && scaryMaterial != null)
             {
                 bool on = scaryMaterial.GetFloat(Strength) > 0.001f;
                 if (scary.isActive != on) scary.SetActive(on);
             }
-            if (decal != null && (decals >= 0 ? decal.isActive != decals > 0 : Time.frameCount % 30 == 0)) SyncDecals();
-            Trial.Keep();
+            // The heat haze as well, another 2 ms: only deserts and the caldera have any. The shader takes whole pixels of the
+            // picture, moved by at most amount * _Noise_Distort_Amount of its width. Under half a pixel that is the pixel
+            // itself, so the picture is copied to itself. (After a desert the game leaves an amount of about 0.02 behind.)
+            if (haze != null && hazeMaterial != null)
+            {
+                bool on = Trial.Haze || Mathf.Abs(Shader.GetGlobalFloat(Haze) * hazeMaterial.GetFloat(HazeDistort)) * Screen.width > 0.4f;
+                if (haze.isActive != on) haze.SetActive(on);
+            }
         }
 
         // Searching the scene for a decal took 30 ms on the Island, every 30 frames. The projectors report themselves,
@@ -129,6 +145,9 @@ namespace PeakNx
                         // (Depth|Normal|Color|Motion), forcing the full DepthNormals prepass for nothing.
                         full.requirements = ScriptableRenderPassInput.Depth;
                         fogReq = full.requirements.ToString();
+                        // The depth texture is there without it: the pipeline asset asks for it, the cameras follow the asset.
+                        haze = full;
+                        hazeMaterial = full.passMaterial;
                     }
                 }
                 else if (f is DecalRendererFeature d)
@@ -139,7 +158,7 @@ namespace PeakNx
             SyncDecals();
             // 2048 costs 21 ms on the beach, 1024 7.5 ms.
             ShadowMap(urp, 1536);
-            Debug.Log($"[peak-nx] graphics set: depth priming ({renderer.depthAttachmentFormat}), shadow map {urp.mainLightShadowmapResolution}, scary {(scary != null ? "on demand" : "not found")}, fog req {fogReq}, decals {(decal != null ? (decal.isActive ? "on" : "on demand (0)") : "not found")}");
+            Debug.Log($"[peak-nx] graphics set: depth priming ({renderer.depthAttachmentFormat}), shadow map {urp.mainLightShadowmapResolution}, scary {(scary != null ? "on demand" : "not found")}, fog req {fogReq}, haze {(haze != null ? "on demand" : "not found")}, decals {(decal != null ? (decal.isActive ? "on" : "on demand (0)") : "not found")}");
         }
 
         internal static void ShadowMap(UniversalRenderPipelineAsset urp, int size) =>
@@ -161,13 +180,14 @@ namespace PeakNx
         }
     }
 
-    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr foliage=1
-    // Experiments that change the picture. Nothing here is on by default.
+    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr foliage=1 haze=1
+    // Experiments that change the picture. Nothing here is on by default. (haze=1 only draws the empty haze again, to compare.)
     static class Trial
     {
         static float lod = 1, lodSet, small = -1;
         static int cascades, shadow;
         static bool occlusion, upscale;
+        internal static bool Haze;
         static UpscalingFilterSelection upscaler;
 
         public static void Read()
@@ -182,6 +202,7 @@ namespace PeakNx
                 if (key == "lod" && n >= 0.2f && n <= 2) lod = n;
                 else if (key == "occlusion") occlusion = n > 0;
                 else if (key == "foliage") RenderTuning.AllMotion = n > 0;
+                else if (key == "haze") Haze = n > 0;
                 else if (key == "cascades" && n >= 1 && n <= 4) cascades = (int)n;
                 else if (key == "shadow" && n >= 512 && n <= 2048) shadow = (int)n;
                 else if (key == "small" && n >= 0 && n <= 5) small = n;
