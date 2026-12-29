@@ -242,6 +242,12 @@ map moves by only ~0.1 ms, so small differences show, but coming back to a spot 
 run as a control. How much was culled takes `gpu_profile = 2` in both runs (vertices and pixels shaded, triangles left after
 clipping; hidden triangles inside the view still count unless they were culled). Tests: `tools/recomp/test_compare_runs.py`.
 
+Before installing a candidate: `tools/recomp/check_install.py <folder>` checks its hashes, that `libil2cpp.so` and `code.apk`
+belong together (both hold the same number of methods), and that the loader fits the test. It rehearses the update, breaks it off
+after every step and goes back. With `--ask` it lists what to read from the card, with `--card` it says whether that card may be
+updated, with `--rollback` how to go back, with `--config` it makes the test's `config.txt` from the card's own. It works on local
+files only. Upload everything first and rename afterwards: in between, the two files are of different builds.
+
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 
 | | MB |
