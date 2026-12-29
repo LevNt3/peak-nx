@@ -21,6 +21,8 @@ counts leave those draws out. Such windows are never matched by triangles. Nothi
 refuses pairs of another level or clock, views without standing still, and shadow maps that differ by more than half. The
 shadow map's work moves by up to 40 % while standing still, so where it differs there is no verdict on what contains it.
 With gpu_profile = 2 in both runs it also shows what was really shaded.
+A run with ab = <words> in config.txt (platform/AbTest.cs) needs no other run: the game switches each option on and off while
+you stand still, and every part with it is compared with the parts without it right before and after.
 --hitches also reads prof.bin (prof.py's needs apply: libil2cpp.sym.so and peak-nx-recomp.elf of that build in the
 folder; a minute per folder).
 The console appends to debug.log, so a new log starts with the old runs: they are recognised and left out.
@@ -43,6 +45,7 @@ ROW = re.compile(r"\[gpu\]\s+([\d.]+) ms\s+(\d+) x (\d+)\s+color (\d+) x(\d+) de
                  r"([\d.]+) passes, (\d+) draws, (\d+) k triangles(.*)")
 PASSES = ["depth prepass + main", "shadow map", "motion vectors", "transparent", "upscaler 160x90", "upscaler 80x45",
           "720p effects", "interface", "other compute", "everything else"]
+AB = re.compile(r"\[bench\] == ab (\S+): ([\d.]+) ms a frame, moved ([\d.]+) m ([\d.]+) deg, at (\S+) (\S+) (\S+) facing (\S+) (\S+)")
 SHADED = re.compile(r"shaded (\d+) k vertices, (\d+) k pixels; (\d+) k triangles on screen(?: of (\d+) k drawn)?")
 COUNTS = ["k vertices shaded", "k pixels shaded", "k triangles on screen", "k triangles drawn"]        # drawn: from 29 Dec loaders on
 
@@ -110,13 +113,16 @@ def runs(text, name):
     for i, part in enumerate(parts):
         lines = part.split("\n")
         if i:
-            run = dict(name=f"{name}, start {i}", id=f"{name}.{i}", lines=lines, windows=[], first=first, bench="[bench] ==" in part, heap=[])
+            run = dict(name=f"{name}, start {i}", id=f"{name}.{i}", lines=lines, windows=[], first=first, bench=bool(re.search(r"\[bench\] == (?!ab )", part)), heap=[], ab=[])
             where, w, gpu = "menu", None, False
             for j, l in enumerate(lines):
                 if m := re.search(r"Loading Level: (Level_\d+)", l): where = m[1]
                 elif "Ensuring Airport" in l: where = "Airport"
                 elif m := re.match(r"\[fps\] ([\d.]+) fps over 300 frames; worst \d+ ms; \d+ over 34 ms, (\d+) over 50", l):
                     w = Window(float(m[1]), int(m[2]), where, first + j); run["windows"].append(w)
+                elif m := AB.match(l):
+                    w = Window(1000 / max(float(m[2]), 0.01), 0, where, first + j); run["ab"].append(w)
+                    w.word, w.moved, w.at = m[1], (float(m[3]), float(m[4])), [float(m[i]) for i in range(5, 10)]
                 elif m := re.match(r"\[gpu\] a frame: ([\d.]+) ms from first pass to last, ([\d.]+) ms inside", l):
                     if w and w.gpu is None:
                         w.gpu, w.inside = float(m[1]), float(m[2]); gpu = True
@@ -126,7 +132,7 @@ def runs(text, name):
                 elif m := re.match(r"\[heap\] walked in (\d+) ms: (\d+) MB in use, the count was off by (-?\d+) (KB|bytes)", l):
                     run["heap"].append((int(m[1]), int(m[2]), int(m[3]), m[4], where, len(run["windows"])))
             run["test"] = [x for pat in NOT_DEFAULT for x in dict.fromkeys(re.findall(pat, part))]
-            for w in run["windows"]:
+            for w in run["windows"] + run["ab"]:
                 w.close()
                 w.run, w.test = run["name"], run["test"]
             out.append(run)
@@ -274,6 +280,35 @@ def same_spot(pairs, known):
                 print(f"  pair {i + 1}, {k:21}" + "; ".join(f"{n} {x:.0f} -> {y:.0f}" for n, x, y in zip(COUNTS, b.shaded[k], w.shaded[k]) if x and y))
     if ok and not all(w.stats for w, _ in ok):
         print("  how much was culled is not known: that takes gpu_profile = 2 in both runs")
+    return bool(ok)
+
+
+def ab_table(run):
+    """The options switched on and off in one run (AbTest.cs)."""
+    parts = run["ab"]
+    turned = lambda a, b: abs((a - b + 180) % 360 - 180)
+    def same(a, b):                                        # the same picture but for the option
+        return (a.where == b.where and near(a.ref2, b.ref2, SAME_CLOCK) and max(abs(x - y) for x, y in zip(a.at[:3], b.at[:3])) < 0.5
+                and turned(a.at[3], b.at[3]) < 3 and turned(a.at[4], b.at[4]) < 3)
+    good = [bool(w.gpu and w.ref2 and w.moved[0] < 0.3 and w.moved[1] < 3) for w in parts]
+    print(f"\nswitched on and off while standing still: {len(parts)} parts of 100 frames, {sum(good)} usable" +
+          (f", {len(parts) - sum(good)} left out (the view moved, or no GPU times)" if not all(good) else ""))
+    ok, drift = collections.defaultdict(list), collections.defaultdict(list)
+    for i, w in enumerate(parts):
+        if not good[i]: continue
+        step = 2 if w.word == "base" else 1                # a part without it against the ones before and after says how much moves by itself
+        around = [parts[j] for j in (i - step, i + step) if 0 <= j < len(parts) and good[j] and parts[j].word == "base" and same(w, parts[j])]
+        if w.word != "base" and around: ok[clock(w), w.word].append((w, around))
+        if w.word == "base" and len(around) == 2:
+            for k, f in VALUES.items():
+                if all(f(x) is not None for x in (w, *around)): drift[clock(w), k].append(abs(f(w) - statistics.mean(map(f, around))))
+    for (c, word), g in ok.items():
+        spots = {tuple(round(x) for x in w.at[:3]) for w, _ in g}
+        print(f"\n{c}, {word}: {len(g)} times, about {len(spots)} spots; before = without it, now = with it, noise = the same without any switch")
+        rows(g, {k: sorted(drift[c, k])[int(0.9 * (len(drift[c, k]) - 1) + 0.5)] if len(drift[c, k]) >= 4 else None for k in VALUES})
+        if len(g) < 3: print("  fewer than 3 times: hints, not results")
+        if any(w.hidden for w, _ in g): print("  it draws indirectly: only the times count here, and how much was culled takes gpu_profile = 2")
+    if parts and not ok: print("  no part with an option has a usable one without it next to it: no statement")
     return bool(ok)
 
 
@@ -449,11 +484,12 @@ def main():
                 print("no frame times: it stopped before the game ran, or the log was cut"); r["views"] = []
                 continue
             warn = check(r)
+            if r["ab"]: said |= ab_table(r)
             if r["bench"]:
                 warn.append("benchmark run: not compared"); good = r["views"] = []
             else:
                 good = r["views"] = views(r["windows"])
-                if not good: warn.append("no whole window on an island with GPU times (gpu_profile = 1 is needed): nothing to compare")
+                if not good and not r["ab"]: warn.append("no whole window on an island with GPU times (gpu_profile = 1 is needed): nothing to compare")
             by_load = any(not v.hidden for v in good) and not any(t.startswith(("lod=", "small=")) for t in r["test"])
             for i, (_, pool) in enumerate(pools if by_load else []): said |= table(good, chr(65 + i), pool)
             print("\nwarnings"); print("\n".join("  - " + w for w in warn) or "  none")

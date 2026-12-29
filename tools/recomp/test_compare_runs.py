@@ -99,6 +99,31 @@ class Made(unittest.TestCase):
         for n in ("shadow map", "GPU, first to last", "frame time"): self.assertIn("no verdict", " ".join(self.value(out, n)))
         self.assertIn("less", self.value(out, "GPU without shadow map"))
 
+    def part(self, word, moved="0.02 m 0.1", at="1.0 2.0 3.0 facing 90 5", **k):
+        return f"[bench] == ab {word}: 50.00 ms a frame, moved {moved} deg, at {at}\n" + window(**k).split("\n", 1)[1]
+
+    def switched(self, out):                               # only that table, which comes before the ones against other runs
+        return re.split(r"(?m)^overclocked, heavy", out[out.index("switched on and off"):])[0]
+
+    def test_switched_in_one_run(self):
+        # the pictures get slower all the time (the sun): only neighbours are compared, so the 2 ms still show
+        parts = []
+        for i in range(8): parts += [self.part("base", main=20 + i), self.part("haze=1", main=22.5 + i)]
+        out = self.run_it(self.base, start(window(), *parts))
+        self.assertIn("8 times", out); v = self.value(self.switched(out), "depth prepass + main")
+        self.assertEqual((v[2], v[4]), ("+2.00", "MORE")); self.assertNotIn("benchmark", out)
+
+    def test_switched_parts_that_do_not_count(self):
+        b = self.part("base")
+        out = self.run_it(self.base, start(window(), b, self.part("haze=1", moved="2.00 m 0.1"), b, self.part("haze=1", at="50.0 2.0 3.0 facing 90 5"), b))
+        self.assertIn("1 left out", out); self.assertIn("no statement", out)
+        self.assertIn("no statement", self.run_it(self.base, start(window(), b, self.part("haze=1", clock=1.5), b)))
+
+    def test_switched_occlusion(self):
+        parts = [self.part("base"), self.part("occlusion=1", **HID)] * 5
+        out = self.run_it(self.base, start(window(), *parts))
+        self.assertEqual(self.value(self.switched(out), "depth prepass + main")[2], "-5.00"); self.assertIn("draws indirectly", out)
+
     def test_unknown_view(self):
         self.assertIn("no such view", self.run_it(self.base, start(*[window()] * 2), "--same-spot", "n.1#1=n.9#9"))
 
