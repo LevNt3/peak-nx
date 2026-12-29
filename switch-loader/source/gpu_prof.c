@@ -15,15 +15,16 @@ int bp_gpu_profile = 1;
 #define KINDS  96
 
 typedef struct { uint32_t w, h, color, depth, ncolor, samples, sub; } Kind;   /* sub: subpass */
-typedef struct { Kind k; uint64_t ns; uint32_t passes, draws; uint64_t tris, vs, clip, ps; } Sum;
-typedef struct { VkQueryPool pool, stats; _Atomic uint32_t n; struct { Kind k; _Atomic uint32_t draws; _Atomic uint64_t tris; _Atomic int ended; } p[PASSES]; } Frame;
+typedef struct { Kind k; uint64_t ns; uint32_t passes, draws, indirect; uint64_t tris, ia, vs, clip, ps; } Sum;
+typedef struct { VkQueryPool pool, stats; _Atomic uint32_t n; struct { Kind k; uint32_t draws, indirect; uint64_t tris; _Atomic int ended; } p[PASSES]; } Frame;
 static Frame g_f[FRAMES];
 static _Atomic uint32_t g_now;
 static VkDevice g_dev;
 static double g_period;
 static Sum g_sum[KINDS]; static uint32_t g_kinds;
 static uint64_t g_span, g_busy; static uint32_t g_frames;
-static _Thread_local struct { Frame *f; uint32_t i; } t_pass;
+static _Thread_local struct { Frame *f; uint32_t i, draws, indirect; uint64_t tris; } t_pass;   /* one thread records a pass: counted without atomics */
+static _Atomic uint64_t g_draws, g_tris, g_indirect, g_dispatches;
 
 /* render passes by handle: what they draw into */
 static struct { _Atomic uint64_t h; Kind k; } g_rp[4096];
@@ -41,10 +42,10 @@ static void begin_kind(VkCommandBuffer cb, Kind k) {
   if (!f->pool) return;
   const uint32_t i = f->n++;
   if (i >= PASSES) return;
-  f->p[i].k = k; f->p[i].draws = 0; f->p[i].tris = 0; f->p[i].ended = 0;
+  f->p[i].k = k; f->p[i].ended = 0;
   vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f->pool, 2 * i);
   if (f->stats && (k.color || k.depth)) vkCmdBeginQuery(cb, f->stats, i, 0);
-  t_pass.f = f; t_pass.i = i;
+  t_pass.f = f; t_pass.i = i; t_pass.draws = t_pass.indirect = 0; t_pass.tris = 0;
 }
 static void pass_begin(VkCommandBuffer cb, const VkRenderPassBeginInfo *b) {
   Kind k = rp_get((uint64_t)b->renderPass); k.w = b->renderArea.extent.width; k.h = b->renderArea.extent.height;
@@ -55,6 +56,8 @@ static void pass_end(VkCommandBuffer cb) {
   const Kind *k = &t_pass.f->p[t_pass.i].k;
   if (t_pass.f->stats && (k->color || k->depth)) vkCmdEndQuery(cb, t_pass.f->stats, t_pass.i);
   vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, t_pass.f->pool, 2 * t_pass.i + 1);
+  t_pass.f->p[t_pass.i].draws = t_pass.draws; t_pass.f->p[t_pass.i].indirect = t_pass.indirect; t_pass.f->p[t_pass.i].tris = t_pass.tris;
+  if (t_pass.draws) { g_draws += t_pass.draws; g_tris += t_pass.tris; g_indirect += t_pass.indirect; }
   t_pass.f->p[t_pass.i].ended = 1; t_pass.f = NULL;
 }
 static void VKAPI_CALL p_Begin(VkCommandBuffer cb, const VkRenderPassBeginInfo *b, VkSubpassContents c) { pass_begin(cb, b); vkCmdBeginRenderPass(cb, b, c); }
@@ -68,12 +71,14 @@ static void VKAPI_CALL p_Next(VkCommandBuffer cb, VkSubpassContents c) { const K
 static void VKAPI_CALL p_Next2(VkCommandBuffer cb, const VkSubpassBeginInfo *b, const VkSubpassEndInfo *e) { const Kind k = next_sub(cb); vkCmdNextSubpass2(cb, b, e); if (k.sub) begin_kind(cb, k); }
 
 /* draws: secondary command buffers are recorded elsewhere, so the frame's total is kept as well */
-static _Atomic uint64_t g_draws, g_tris, g_indirect, g_dispatches;
-static void drew(uint64_t tris) { g_draws++; g_tris += tris; if (t_pass.f) { t_pass.f->p[t_pass.i].draws++; t_pass.f->p[t_pass.i].tris += tris; } }
-static void VKAPI_CALL p_Draw(VkCommandBuffer cb, uint32_t v, uint32_t n, uint32_t fv, uint32_t fi) { drew((uint64_t)v / 3 * n); vkCmdDraw(cb, v, n, fv, fi); }
-static void VKAPI_CALL p_DrawIndexed(VkCommandBuffer cb, uint32_t c, uint32_t n, uint32_t fi, int32_t vo, uint32_t fin) { drew((uint64_t)c / 3 * n); vkCmdDrawIndexed(cb, c, n, fi, vo, fin); }
-static void VKAPI_CALL p_DrawIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { g_indirect++; drew(0); vkCmdDrawIndirect(cb, b, o, n, s); }
-static void VKAPI_CALL p_DrawIndexedIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { g_indirect++; drew(0); vkCmdDrawIndexedIndirect(cb, b, o, n, s); }
+static inline void drew(uint64_t tris, uint32_t indirect) {
+  if (t_pass.f) { t_pass.draws++; t_pass.tris += tris; t_pass.indirect += indirect; }
+  else { g_draws++; g_tris += tris; g_indirect += indirect; }
+}
+static void VKAPI_CALL p_Draw(VkCommandBuffer cb, uint32_t v, uint32_t n, uint32_t fv, uint32_t fi) { drew((uint64_t)v / 3 * n, 0); vkCmdDraw(cb, v, n, fv, fi); }
+static void VKAPI_CALL p_DrawIndexed(VkCommandBuffer cb, uint32_t c, uint32_t n, uint32_t fi, int32_t vo, uint32_t fin) { drew((uint64_t)c / 3 * n, 0); vkCmdDrawIndexed(cb, c, n, fi, vo, fin); }
+static void VKAPI_CALL p_DrawIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { drew(0, 1); vkCmdDrawIndirect(cb, b, o, n, s); }
+static void VKAPI_CALL p_DrawIndexedIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { drew(0, 1); vkCmdDrawIndexedIndirect(cb, b, o, n, s); }
 static void VKAPI_CALL p_Dispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) { g_dispatches++; begin_kind(cb, (Kind){ .w = x, .h = y, .samples = z }); vkCmdDispatch(cb, x, y, z); pass_end(cb); }
 
 /* ---- calls that can block ---- */
@@ -110,7 +115,7 @@ void gpu_device(VkPhysicalDevice pd, VkDevice d) {
   const VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2 * PASSES, 0 };
   for (int i = 0; i < FRAMES; i++) if (vkCreateQueryPool(d, &qi, NULL, &g_f[i].pool) != VK_SUCCESS) { g_f[i].pool = VK_NULL_HANDLE; debugPrintf("[gpu] no timestamps\n"); } else vkResetQueryPool(d, g_f[i].pool, 0, 2 * PASSES);
   const VkQueryPoolCreateInfo si = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_PIPELINE_STATISTICS, PASSES,
-    VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT };
+    VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT };
   if (bp_gpu_profile > 1) for (int i = 0; i < FRAMES; i++) { if (vkCreateQueryPool(d, &si, NULL, &g_f[i].stats) != VK_SUCCESS) { g_f[i].stats = VK_NULL_HANDLE; debugPrintf("[gpu] no statistics\n"); } else vkResetQueryPool(d, g_f[i].stats, 0, PASSES); }
   g_dev = d;
 }
@@ -127,9 +132,9 @@ void gpu_frame(void) {                     /* render thread, at present */
     if (q[2] > last) last = q[2];
     uint32_t k = 0; while (k < g_kinds && memcmp(&g_sum[k].k, &f->p[i].k, sizeof(Kind))) k++;
     if (k == g_kinds) { if (k == KINDS) continue; memset(&g_sum[g_kinds++], 0, sizeof(Sum)); g_sum[k].k = f->p[i].k; }
-    g_sum[k].ns += ns; g_sum[k].passes++; g_sum[k].draws += f->p[i].draws; g_sum[k].tris += f->p[i].tris; g_busy += ns;
-    uint64_t c[4];
-    if (f->stats && (f->p[i].k.color || f->p[i].k.depth) && vkGetQueryPoolResults(g_dev, f->stats, i, 1, sizeof c, c, sizeof c, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) == VK_SUCCESS && c[3]) { g_sum[k].vs += c[0]; g_sum[k].clip += c[1]; g_sum[k].ps += c[2]; }
+    g_sum[k].ns += ns; g_sum[k].passes++; g_sum[k].draws += f->p[i].draws; g_sum[k].tris += f->p[i].tris; g_sum[k].indirect += f->p[i].indirect; g_busy += ns;
+    uint64_t c[5];
+    if (f->stats && (f->p[i].k.color || f->p[i].k.depth) && vkGetQueryPoolResults(g_dev, f->stats, i, 1, sizeof c, c, sizeof c, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) == VK_SUCCESS && c[4]) { g_sum[k].ia += c[0]; g_sum[k].vs += c[1]; g_sum[k].clip += c[2]; g_sum[k].ps += c[3]; }
   }
   if (n) { g_span += last > first ? (uint64_t)((double)(last - first) * g_period) : 0; g_frames++; }
   vkResetQueryPool(g_dev, f->pool, 0, 2 * PASSES);   /* from here: in the command stream it would cost a switch to the copy engine per pass */
@@ -152,9 +157,10 @@ static void report(void) {                    /* main thread, every 300 frames; 
     int m = -1; for (uint32_t k = 0; k < g_kinds; k++) if (g_sum[k].passes && (m < 0 || g_sum[k].ns > g_sum[m].ns)) m = (int)k;
     if (m < 0) break;
     const Sum *s = &g_sum[m];
-    char more[96] = ""; int o = 0;
+    char more[200] = ""; int o = 0;
     if (s->k.sub) o = snprintf(more, sizeof more, ", subpass %u", s->k.sub);
-    if (s->vs) snprintf(more + o, sizeof more - (size_t)o, ", shaded %.0f k vertices, %.0f k pixels; %.0f k triangles on screen", (double)s->vs / n / 1000, (double)s->ps / n / 1000, (double)s->clip / n / 1000);
+    if (s->indirect) o += snprintf(more + o, sizeof more - (size_t)o, ", %.0f indirect", (double)s->indirect / n);   /* their triangles are not in the count before */
+    if (s->vs) snprintf(more + o, sizeof more - (size_t)o, ", shaded %.0f k vertices, %.0f k pixels; %.0f k triangles on screen of %.0f k drawn", (double)s->vs / n / 1000, (double)s->ps / n / 1000, (double)s->clip / n / 1000, (double)s->ia / n / 1000);
     debugPrintf("[gpu]   %6.2f ms  %4u x %-4u color %u x%u depth %u samples %u%s: %.1f passes, %.0f draws, %.0f k triangles%s\n", s->ns / 1e6 / n, s->k.w, s->k.h, s->k.color, s->k.ncolor, s->k.depth, s->k.samples, s->k.color || s->k.depth ? "" : " COMPUTE",
                 (double)s->passes / n, (double)s->draws / n, (double)s->tris / n / 1000, more);
     g_sum[m].ns = 0; g_sum[m].passes = 0;

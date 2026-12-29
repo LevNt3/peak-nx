@@ -11,9 +11,9 @@ GRAPHICS = "Unity: [peak-nx] graphics set: made up"
 
 def window(main=20.0, draws=2000, tris=2000, indirect=0, shadow=(8.0, 200, 340), clock=1.0, fps=20.0, shaded=None, prepass=None, passes=1.0, total=True):
     """Five seconds of log. Indirect draws are in the draw count, but bring no triangles, as in the loader's gpu_prof.c."""
-    more = lambda k: f", shaded {k[0]} k vertices, {k[1]} k pixels; {k[2]} k triangles on screen" if k else ""
+    more = lambda k: f", shaded {k[0]} k vertices, {k[1]} k pixels; {k[2]} k triangles on screen" + (f" of {k[3]} k drawn" if len(k) > 3 else "") if k else ""
     row = lambda ms, size, col, n, dep, d, t, end="", comp="", p=1.0: f"[gpu]   {ms:6.2f} ms  {size[0]:4} x {size[1]:<4} color {col} x{n} depth {dep} samples 1{comp}: {p:.1f} passes, {d} draws, {t} k triangles{end}"
-    rows = [row(main, (640, 360), 122, 2, 126, draws, tris, more(shaded), p=passes), row(shadow[0], (1536, 1536), 0, 0, 124, shadow[1], shadow[2], more(shaded and (500, 0, 200))),
+    rows = [row(main, (640, 360), 122, 2, 126, draws, tris, (", 700 indirect" if shaded and len(shaded) > 3 and indirect else "") + more(shaded), p=passes), row(shadow[0], (1536, 1536), 0, 0, 124, shadow[1], shadow[2], more(shaded and (500, 0, 200))),
             row(5.5 * clock, (160, 90), 0, 0, 0, 0, 0, comp=" COMPUTE"), row(2.5 * clock, (1280, 720), 122, 2, 0, 1, 0)]
     ms = main + shadow[0] + 8 * clock
     if prepass: rows.append(row(prepass, (640, 360), 0, 0, 126, indirect, 0, p=2.0)); ms += prepass
@@ -73,6 +73,11 @@ class Made(unittest.TestCase):
         out = self.run_it(self.base, start(*[a] * 2) + start(*[b] * 2, test=["occlusion=1"]), "--same-spot", "n.1#1=n.2#1")
         self.assertIn("k vertices shaded 3000 -> 1200", out); self.assertIn("k triangles on screen 900 -> 500", out)
         self.assertNotIn("like one in build A", out.replace("0 with a like one in build A", ""))       # counters on: not against runs without
+
+    def test_counters_of_the_newer_loader(self):
+        a, b = window(shaded=(3000, 400, 900, 2000)), window(**HID, shaded=(1200, 390, 500, 800))
+        out = self.run_it(self.base, start(*[a] * 2) + start(*[b] * 2, test=["occlusion=1"]), "--same-spot", "n.1#1=n.2#1")
+        self.assertIn("k triangles drawn 2000 -> 800", out); self.assertIn("700 a frame, in depth prepass + main)", out)
 
     def refused(self, a, b, why, la="Level_7", lb="Level_7"):
         out = self.run_it(self.base, start(*a, level=la) + start(*b, level=lb, test=["occlusion=1"]), "--same-spot", "n.1#1=n.2#1")

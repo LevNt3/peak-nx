@@ -43,8 +43,8 @@ ROW = re.compile(r"\[gpu\]\s+([\d.]+) ms\s+(\d+) x (\d+)\s+color (\d+) x(\d+) de
                  r"([\d.]+) passes, (\d+) draws, (\d+) k triangles(.*)")
 PASSES = ["depth prepass + main", "shadow map", "motion vectors", "transparent", "upscaler 160x90", "upscaler 80x45",
           "720p effects", "interface", "other compute", "everything else"]
-SHADED = re.compile(r"shaded (\d+) k vertices, (\d+) k pixels; (\d+) k triangles on screen")
-COUNTS = ["k vertices shaded", "k pixels shaded", "k triangles on screen"]
+SHADED = re.compile(r"shaded (\d+) k vertices, (\d+) k pixels; (\d+) k triangles on screen(?: of (\d+) k drawn)?")
+COUNTS = ["k vertices shaded", "k pixels shaded", "k triangles on screen", "k triangles drawn"]        # drawn: from 29 Dec loaders on
 
 
 def kind(w, h, color, n, depth, compute):                  # color 38: the prepass of builds before 17:30 on 27 Dec, a pass of its own
@@ -65,7 +65,8 @@ class Window:
         self.ms, self.passes = collections.Counter(), collections.Counter()
         self.draws = self.tris = self.shadow_draws = self.shadow_tris = 0
         self.indirect = None                               # draws a frame whose size only the GPU knows; None: the log does not say
-        self.shaded = collections.defaultdict(lambda: [0, 0, 0])
+        self.shaded = collections.defaultdict(lambda: [0, 0, 0, 0])
+        self.indirect_in = set()                           # the passes with indirect draws, if the loader says so (from 29 Dec on)
         self.count, self.spread = 1, {}
         self.gpu = self.inside = self.ref2 = None
         self.stats = False
@@ -84,9 +85,10 @@ class Window:
         if k == "shadow map": self.shadow_draws += int(m[9]); self.shadow_tris += int(m[10])
         if (w, h, color, n, depth) == (1280, 720, 122, 2, 0):
             self.ref2 = ms
+        if re.search(r", \d+ indirect", m[11]): self.indirect_in.add(k)
         if c := SHADED.search(m[11]):
             self.stats = True
-            self.shaded[k] = [a + int(b) for a, b in zip(self.shaded[k], c.groups())]
+            self.shaded[k] = [a + int(b or 0) for a, b in zip(self.shaded[k], c.groups())]
 
     def close(self):
         if self.inside:
@@ -155,7 +157,7 @@ def views(windows):
             v = copy.copy(group[len(group) // 2])
             v.ms = collections.Counter({k: statistics.median(x.ms[k] for x in group) for k in PASSES})
             for k in ("gpu", "inside", "fps", "ref2", "shadow_draws", "shadow_tris"): setattr(v, k, statistics.median(getattr(x, k) for x in group))
-            v.shaded = {k: [statistics.median(x.shaded[k][i] for x in group) for i in range(3)] for k in PASSES}
+            v.shaded = {k: [statistics.median(x.shaded[k][i] for x in group) for i in range(4)] for k in PASSES}
             v.count, v.spread = len(group), {k: max(abs(f(x) - f(v)) for x in group) for k, f in VALUES.items() if f(v) is not None}
             out.append(v); group = []
             v.id = len(out)
@@ -269,7 +271,7 @@ def same_spot(pairs, known):
         for i, (w, (b,)) in enumerate(g if all(w.stats for w, _ in g) else []):
             if not i: print("\n  counted by the GPU, indirect draws included")
             for k in ("depth prepass + main", "motion vectors", "shadow map"):
-                print(f"  pair {i + 1}, {k:21}" + "; ".join(f"{n} {x:.0f} -> {y:.0f}" for n, x, y in zip(COUNTS, b.shaded[k], w.shaded[k])))
+                print(f"  pair {i + 1}, {k:21}" + "; ".join(f"{n} {x:.0f} -> {y:.0f}" for n, x, y in zip(COUNTS, b.shaded[k], w.shaded[k]) if x and y))
     if ok and not all(w.stats for w, _ in ok):
         print("  how much was culled is not known: that takes gpu_profile = 2 in both runs")
     return bool(ok)
@@ -329,8 +331,8 @@ def check(run):
     whole = [w for w in run["windows"] if w.whole()]
     ind, asked = [w for w in whole if w.hidden], any(t.startswith("occlusion=") and t != "occlusion=0" for t in run["test"])
     if ind:
-        warn.append(f"{len(ind)} of {len(whole)} island windows hold indirect draws ({min(w.indirect or 0 for w in ind)} to {max(w.indirect or 0 for w in ind)} a frame), "
-                    "their triangles are not in the log: left out of the comparison by workload, use --same-spot")
+        warn.append(f"{len(ind)} of {len(whole)} island windows hold indirect draws ({min(w.indirect or 0 for w in ind)} to {max(w.indirect or 0 for w in ind)} a frame"
+                    + (f", in {', '.join(sorted(set().union(*(w.indirect_in for w in ind))))}" if any(w.indirect_in for w in ind) else "") + "), their triangles are not in the log: left out of the comparison by workload, use --same-spot")
     if ind and not asked:
         warn.append("indirect draws without occlusion=1 in the log: not expected, find out where they come from")
     if asked and len(ind) < len(whole):
