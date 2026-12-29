@@ -1,6 +1,7 @@
 // Graphics settings for the console, chosen from measurements on a Switch (tools/recomp/PlayTest.cs, bench = 1).
 // None of them changes what is drawn, except the shadow map (slightly softer edges) and how often the mirror is redrawn.
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -30,6 +31,7 @@ namespace PeakNx
             Trial.Read();
             g.AddComponent<RenderTuning>();
             if (Environment.GetEnvironmentVariable("PEAKNX_FPS") != null) g.AddComponent<FpsCounter>();
+            if (Environment.GetEnvironmentVariable("PEAKNX_AB") != null) g.AddComponent<AbTest>();
         }
 
         void OnEnable() => SceneManager.sceneLoaded += OnSceneLoaded;
@@ -42,14 +44,19 @@ namespace PeakNx
         // still objects go through the pass once more, only to write the camera's motion that is there already.
         // Two shaders are left alone: their pass writes the lit colour instead of motion, on a PC too (Trial: foliage).
         internal static bool AllMotion;
+        static readonly List<Material> still = new List<Material>(), leaves = new List<Material>();     // for AbTest
+        internal static void StillMotion(bool on) { foreach (var m in still) if (m != null) m.SetShaderPassEnabled("MotionVectors", on); }
+        internal static void LeafMotion(bool on) { foreach (var m in leaves) if (m != null) m.SetShaderPassEnabled("MotionVectors", on); }
         static void StaticMotion()
         {
             int n = 0;
+            still.RemoveAll(m => m == null); leaves.RemoveAll(m => m == null);
             foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
             {
                 if (m.shader == null || !m.GetShaderPassEnabled("MotionVectors")) continue;
-                if (!AllMotion && (m.shader.name == "GD/FoliageGD" || m.shader.name == "W/Peak_Rope")) continue;
+                if (!AllMotion && (m.shader.name == "GD/FoliageGD" || m.shader.name == "W/Peak_Rope")) { if (!leaves.Contains(m)) leaves.Add(m); continue; }
                 m.SetShaderPassEnabled("MotionVectors", false);
+                still.Add(m);
                 n++;
             }
             if (n > 0) Debug.Log($"[peak-nx] {n} materials no longer draw motion vectors of things that stand still");
@@ -233,12 +240,14 @@ namespace PeakNx
         float since;
         int frames;
 
+        void Awake() => useGUILayout = false;       // only labels at fixed places: no layout pass for OnGUI
+
         void Update()
         {
             frames++;
             float now = Time.realtimeSinceStartup;
             if (now - since < 0.5f) return;
-            text = Mathf.RoundToInt(frames / (now - since)) + " fps";
+            text = Mathf.RoundToInt(frames / (now - since)) + " fps" + (AbTest.Now == "" ? "" : "  " + AbTest.Now);
             since = now;
             frames = 0;
         }
@@ -247,7 +256,7 @@ namespace PeakNx
         {
             if (Event.current.type != EventType.Repaint) return;
             if (style == null) style = new GUIStyle { fontSize = Screen.height / 36, normal = { textColor = Color.white } };
-            GUI.Label(new Rect(Screen.width * 0.02f, Screen.height * 0.02f, 200, 40), text, style);
+            GUI.Label(new Rect(Screen.width * 0.02f, Screen.height * 0.02f, 600, 40), text, style);
         }
     }
 }
