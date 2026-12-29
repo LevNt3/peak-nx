@@ -246,7 +246,18 @@ Before installing a candidate: `tools/recomp/check_install.py <folder>` checks i
 belong together (both hold the same number of methods), and that the loader fits the test. It rehearses the update, breaks it off
 after every step and goes back. With `--ask` it lists what to read from the card, with `--card` it says whether that card may be
 updated, with `--rollback` how to go back, with `--config` it makes the test's `config.txt` from the card's own. It works on local
-files only. Upload everything first and rename afterwards: in between, the two files are of different builds.
+files only.
+
+**Do not follow the copy order in the MANIFEST.txt of island4 and island5.** File by file, a break leaves two builds mixed. Their files
+and hashes are right; the safe procedure is in `check_install.py --help`:
+
+- `libil2cpp.so`, `code.apk`, the `.nro` and `config.txt` are swapped together: `nx-connect replace-set` if its `status` reports
+  `replace_set` and `file_hash` (protocol 11). With an older version upload everything as `.new`, check it, then rename.
+- The shader stays out: `replace-set` refuses a set with a file that is not on the card yet, and the test does not read it.
+- `config.txt` is made from the card's own. Its backup is `config.txt.pre-island` (`config.txt.old` is taken); if that name is
+  taken too, `--config-backup .pre-island2`. Backups are never overwritten or deleted.
+
+Not done on a Switch yet.
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 

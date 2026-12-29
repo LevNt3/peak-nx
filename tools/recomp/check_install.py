@@ -7,7 +7,22 @@
   check_install.py ... --card card.json --rollback                      the steps back, from whatever state the card is in
   check_install.py ... --config pulled.txt --start 1 --out new.txt      the card's own config.txt with the test's lines
 
-Works on local files only: it never talks to a Switch, and names steps, not commands of a transfer tool."""
+Works on local files only: it never talks to a Switch.
+
+SAFE ORDER (it replaces "COPY to the card, in this order" in the MANIFEST.txt of island4 and island5: file by file, a break leaves
+libil2cpp.so and code.apk of different builds, and the game does not start):
+  1. Read the card (--ask), then --card. On STOP, touch nothing.
+  2. Swap libil2cpp.so, code.apk, peak-nx-recomp.nro and config.txt together, each with its old sha256 and a backup name.
+     nx-connect whose status says "replace_set":true and "file_hash":true (protocol 11) does it in one step:
+       nx-connect replace-set --yes --limit-rate 850K --allow-dir /switch/peak-nx \\
+         --file LOCAL /switch/peak-nx/... --expect-sha256 OLD --sd-backup /switch/peak-nx/....pre-island  (--file ... for each)
+     Older nx-connect: the steps --card prints. Upload everything as .new, check it, and only then rename, without a pause.
+  3. Leave the shader (shaders/*.spv) out. It is a new file: replace-set refuses the whole set if one target does not exist, and
+     the test does not read it. If it is ever wanted, push it alone, once its folder exists.
+  4. config.txt: always made from the card's own (--config). Its backup is config.txt.pre-island; config.txt.old is taken since
+     December. A taken name is never overwritten or deleted: choose another one with --config-backup .pre-island2, in every call.
+  5. Back: read the card again, then --card --rollback. The new files move aside to *.replaced, the backups return.
+As of 29 December 2026 replace-set was tested offline only, and none of this has been done on a Switch."""
 import argparse, hashlib, json, re, struct, sys, zipfile
 from pathlib import Path
 
@@ -235,7 +250,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path); ap.add_argument("--ask", action="store_true"); ap.add_argument("--card", type=Path); ap.add_argument("--rollback", action="store_true")
     ap.add_argument("--config", type=Path); ap.add_argument("--start", type=int, choices=TEST, default=1); ap.add_argument("--out", type=Path)
-    a = ap.parse_args(); items = manifest(a.folder)[0]
+    ap.add_argument("--config-backup", default=CONFIG_BACKUP, metavar="SUFFIX", help="if config.txt.pre-island is taken (default: %(default)s)")
+    a = ap.parse_args()
+    if not re.fullmatch(r"\.[\w-]+", a.config_backup) or a.config_backup in (".new", ".old", ASIDE): ap.error("--config-backup: a suffix like .pre-island2")
+    globals()["CONFIG_BACKUP"] = a.config_backup
+    items = manifest(a.folder)[0]
     stop = lambda what, bad: (print(f"STOP: {what}"), [print("  -", b) for b in bad], sys.exit(1))
     if a.ask: return print(json.dumps(questions(items), indent=1))
     if a.config:
@@ -258,7 +277,7 @@ def main():
     if bad: stop("the rehearsal", bad)
     print(f"rehearsal: interrupted after each of {len(seen) - 1} steps, the way back restored the card every time")
     for step, what in seen[1:]: print(f"  after {step[0]} {step[1].removeprefix(ROOT)}{' -> ' + step[2].removeprefix(ROOT) if step[0] == 'rename' else ''}: {what}")
-    if not a.card: return print("card: not checked (--ask, then --card)")
+    if not a.card: return print("card: not checked (--ask, then --card). Order and commands: --help, not the manifest")
     card = json.loads(a.card.read_text())
     if bad := check_card(items, card): stop("this card", bad)
     print("card: as expected. Steps; the renames belong together:"); say(update_steps(items))

@@ -140,6 +140,7 @@ class Package(unittest.TestCase):
         self.assertEqual(c.methods_in_metadata(TESTA / "code.apk"), (c.methods_in_library(TESTA / "libil2cpp.so", TESTA / "libil2cpp.sym.so"), []))
 
     def test_command_line(self):
+        self.addCleanup(setattr, c, "CONFIG_BACKUP", c.CONFIG_BACKUP)
         def call(*a):
             out = io.StringIO()
             with mock.patch.object(sys, "argv", ["x", *map(str, a)]), contextlib.redirect_stdout(out):
@@ -153,6 +154,11 @@ class Package(unittest.TestCase):
         code, out = call(FIVE, "--card", f, "--rollback"); self.assertEqual(code, 0); self.assertIn(f"1. rename {c.LIB}.pre-island  ->  {c.LIB}", out); self.assertNotIn(" 2.", out)
         code, out = call(FIVE, "--ask"); f.write_text(out); self.assertEqual(call(FIVE, "--card", f)[0], 1); self.assertEqual(call(FIVE, "--card", f, "--rollback")[0], 1)
         g = self.d / "config.txt"; g.write_text(Config.OLD); self.assertEqual(call(FIVE, "--config", g, "--out", self.d / "n")[0], 0); self.assertEqual(c.check_config((self.d / "n").read_text(), 1), [])
+        k = card(items); k["files"][c.CONFIG + ".pre-island"] = H(8); f.write_text(json.dumps(k))      # an earlier backup stays
+        code, out = call(FIVE, "--card", f); self.assertEqual(code, 1); self.assertIn("config.txt.pre-island: the name is taken", out)
+        k["files"] |= {c.CONFIG + ".pre-island2": None}; f.write_text(json.dumps(k))
+        code, out = call(FIVE, "--card", f, "--config-backup", ".pre-island2"); self.assertEqual(code, 0, out); self.assertIn("config.txt  ->  /switch/peak-nx/config.txt.pre-island2", out)
+        self.assertEqual(call(FIVE, "--config-backup", ".old")[0], 2)
         with self.assertRaises(FileExistsError): call(FIVE, "--config", g, "--out", g)
 
 
