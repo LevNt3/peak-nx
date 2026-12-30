@@ -353,6 +353,7 @@ static void prefs_flush(void){
    * every set with isSaveImmediately, so this runs constantly; logging here
    * floods the log and buries everything else. A no-op flush is not news. */
   if(!g_kv_dirty) return;
+  { extern int bp_no_saves; if (bp_no_saves) { g_kv_dirty = 0; return; } }     /* no_saves.h: the values live until the game closes */
 
   /* GUARD: never let an empty store overwrite a save that had content.
    *

@@ -834,7 +834,7 @@ DynLibFunction dynlib_functions[] = {
   { "getwc", (uintptr_t)&getc_fake }, { "fputwc", (uintptr_t)&fputc_fake },
   { "ungetc", (uintptr_t)&ungetc_fake }, { "ungetwc", (uintptr_t)&ungetc_fake },
   { "feof", (uintptr_t)&feof_fake }, { "ferror", (uintptr_t)&ferror_fake },
-  { "fileno", (uintptr_t)&fileno_fake }, { "remove", (uintptr_t)&remove },
+  { "fileno", (uintptr_t)&fileno_fake }, { "remove", (uintptr_t)&remove_fake },
   { "rename", (uintptr_t)&rename_fake },   /* POSIX replace-dest semantics; see libc_shim.c */
 
   // --- filesystem ---
@@ -851,7 +851,7 @@ DynLibFunction dynlib_functions[] = {
   { "lstat", (uintptr_t)&lstat_fake }, { "statfs", (uintptr_t)&statfs_fake },
   { "statvfs", (uintptr_t)&statvfs_fake }, { "access", (uintptr_t)&access_impl },
   { "mkdir", (uintptr_t)&mkdir_fake }, { "rmdir", (uintptr_t)&rmdir },
-  { "unlink", (uintptr_t)&unlink }, { "unlinkat", (uintptr_t)&unlinkat_fake },
+  { "unlink", (uintptr_t)&unlink_fake }, { "unlinkat", (uintptr_t)&unlinkat_fake },
   { "chdir", (uintptr_t)&chdir }, { "getcwd", (uintptr_t)&getcwd_fake },
   { "chmod", (uintptr_t)&chmod_stub }, { "fchmod", (uintptr_t)&fchmod_stub },
   { "fchmodat", (uintptr_t)&fchmodat_stub }, { "truncate", (uintptr_t)&truncate_fake },

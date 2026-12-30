@@ -81,6 +81,8 @@ struct bionic_stat;
 int stat_fake(const char *path, struct bionic_stat *st);
 /* POSIX rename(): replaces an existing destination (Horizon's does not). */
 int rename_fake(const char *oldp, const char *newp);
+int unlink_fake(const char *path);
+int remove_fake(const char *path);
 int fstat_fake(int fd, struct bionic_stat *st);
 int lstat_fake(const char *path, struct bionic_stat *st);
 void *readdir_fake(void *dirp);

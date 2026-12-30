@@ -42,6 +42,7 @@
 #include "sdt_port.h"
 #include "so_util.h"
 #include "libc_shim.h"
+#include "no_saves.h"
 #include "asset_pack.h"
 #include "android_native_unity.h"
 #include "diag.h"
@@ -803,6 +804,7 @@ int open_fake(const char *path, int flags, ...) {
   path = casetest_redirect(path);
   path = asset_redirect(path, _rbuf, sizeof _rbuf);
   int mode = 0666;
+  if (((flags & 3) || (flags & LINUX_O_CREAT)) && save_refused("writing", path)) return -1;
   if (flags & LINUX_O_CREAT) { va_list va; va_start(va, flags); mode = va_arg(va, int); va_end(va); }
   const int cvt = convert_open_flags(flags);
   const int writing = (flags & 3) != 0 || (flags & LINUX_O_CREAT);
@@ -872,9 +874,11 @@ int openat_fake(int dirfd, const char *path, int flags, ...) {
   // creation and basename fallback all apply (some libc paths route open->openat).
   return open_fake(path, flags, mode);
 }
+int unlink_fake(const char *path) { return save_refused("deleting", path) ? -1 : unlink(path); }
+int remove_fake(const char *path) { return save_refused("deleting", path) ? -1 : remove(path); }
 int unlinkat_fake(int dirfd, const char *path, int flags) {
   (void)dirfd; (void)flags;
-  return unlink(path);
+  return unlink_fake(path);
 }
 
 // ---------------------------------------------------------------------------
@@ -934,6 +938,7 @@ int rename_fake(const char *oldp, const char *newp) {
   char rb1[512], rb2[512];
   oldp = asset_redirect(oldp, rb1, sizeof rb1);
   newp = asset_redirect(newp, rb2, sizeof rb2);
+  if (save_refused("moving", oldp) || save_refused("replacing", newp)) return -1;
   /* NEVER TOUCH THE DESTINATION IF THE SOURCE IS NOT THERE.
    *
    * POSIX rename() with a missing source is ENOENT and leaves the destination
@@ -1162,6 +1167,7 @@ int lstat_fake(const char *path, struct bionic_stat *st) { return stat_fake(path
 int truncate_fake(const char *path, long len) {
   char rb[512];
   path = asset_redirect(path, rb, sizeof rb);
+  if (save_refused("cutting", path)) return -1;
   const int ofd = fd_open_on_path(path);
   if (ofd >= 0) return ftruncate(ofd, (off_t)len);
   int fd = open(path, O_WRONLY);
@@ -2341,6 +2347,7 @@ FILE *fopen_fake(const char *path, const char *mode) {
     return fmemopen((void *)strdup(synth), n ? n : 1, "r");
   }
   const int writing = strpbrk(mode, "wa+") != NULL;
+  if (writing && save_refused("writing", path)) return NULL;
   if (!writing) {
     void *data = NULL; size_t size = 0;
     if (asset_pack_read_all_path(path, &data, &size)) {

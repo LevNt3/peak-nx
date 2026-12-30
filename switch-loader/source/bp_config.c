@@ -13,6 +13,7 @@
 int bp_res_w = 1280, bp_res_h = 720;
 int peak_buttons_by_position = 0;
 int bp_skip_draws = 0;                   /* not in the template: only for testing in an emulator */
+int bp_no_saves = 0;                     /* no_saves.h */
 int bp_mmap_arena_mb = 96;               /* file maps only: the engine's reservations go to the address window */
 
 static const char TEMPLATE[] =
@@ -50,7 +51,10 @@ void bp_config_load(void) {
       bp_res_h = h & ~1;
       bp_res_w = (bp_res_h * 16 / 9 + 3) & ~7;
     } else if (!strcmp(key, "buttons")) peak_buttons_by_position = !strcmp(val, "position");
-    else if (!strcmp(key, "bench")) { if (atoi(val)) setenv("BENCH", "1", 1); }   /* test builds: PlayTest.cs */
+    else if (!strcmp(key, "bench")) {                                                        /* test builds: PlayTest.cs */
+      if (!strcmp(val, "island")) { setenv("BENCH", "island", 1); bp_no_saves = 1; }        /* IslandRoute.cs */
+      else if (atoi(val)) setenv("BENCH", "1", 1);
+    }
     else if (!strcmp(key, "fps")) { if (atoi(val)) setenv("PEAKNX_FPS", "1", 1); }        /* RenderTuning.cs */
     else if (!strcmp(key, "render_test")) setenv("PEAKNX_RENDER", val, 1);                 /* RenderTuning.cs, class Trial */
     else if (!strcmp(key, "ab")) { if (*val) setenv("PEAKNX_AB", val, 1); }               /* AbTest.cs */
@@ -64,6 +68,7 @@ void bp_config_load(void) {
     else debugPrintf("[config] unknown setting \"%s\"\n", key);
   }
   if (f) fclose(f);
+  if (bp_no_saves) debugPrintf("[config] bench = island: the game plays by itself and saves nothing\n");
   debugPrintf("[config] the game draws %d x %d, buttons by %s\n", bp_res_w, bp_res_h, peak_buttons_by_position ? "position" : "label");
 }
 
