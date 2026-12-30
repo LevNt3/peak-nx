@@ -2,6 +2,7 @@
 // Measures what an option costs without a second run: on an island each word is switched on for ~100 frames, with ~100 frames
 // without it before and after, over and over. The loader writes the GPU time per pass after each part, and
 // tools/recomp/compare_runs.py makes the table. Stand still: each part says how far the view moved, and one that moved is not used.
+// Words joined with + are switched on together: ab = fade=0 fade=0+occlusion=1
 // Both sides see the same place, sun and clock. Settings of the loader (early_z, trim_shaders, ...) cannot be switched here.
 using System;
 using System.Collections;
@@ -106,8 +107,25 @@ namespace PeakNx
             finally { Restore(); }
         }
 
-        // Switches one thing on and returns how to switch it back; null if that would measure nothing.
-        static Action Change(string word)
+        // Switches a word on, or several joined with +, and returns how to switch back; null if any of them would measure nothing.
+        static Action Change(string words)
+        {
+            var back = new Stack<Action>();
+            void Back() { while (back.Count > 0) back.Pop()(); }
+            try
+            {
+                foreach (var word in words.Split('+'))
+                {
+                    var b = One(word);
+                    if (b == null) { Back(); return null; }
+                    back.Push(b);
+                }
+            }
+            catch { Back(); throw; }
+            return Back;
+        }
+
+        static Action One(string word)
         {
             var kv = word.Split('=');
             // render_test sets its values again every frame and would undo ours, or add to it.

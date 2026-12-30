@@ -62,7 +62,7 @@ static class Tests
     static string State() => string.Join(" ", Trial.Haze, haze.isActive, urp.gpuResidentDrawerEnableOcclusionCullingInCameras, QualitySettings.lodBias, urp.smallMeshScreenPercentage,
         urp.shadowCascadeCount, urp.mainLightShadowmapResolution, rock.GetShaderPassEnabled(""), urpLit.GetShaderPassEnabled(""), leaf.GetShaderPassEnabled(""), deadLeaf.GetShaderPassEnabled(""), faded.fadeMode, faded.animateCrossFading, plain.fadeMode, plain.animateCrossFading);
 
-    static readonly string[] Words = { "haze=1", "still=1", "foliage=1", "occlusion=1", "lod=0.6", "small=1", "cascades=1", "shadow=1024", "fade=0" };
+    static readonly string[] Words = { "haze=1", "still=1", "foliage=1", "occlusion=1", "lod=0.6", "small=1", "cascades=1", "shadow=1024", "fade=0", "fade=0+occlusion=1" };
 
     static void HazeFollowsTheWeather()
     {
@@ -101,7 +101,7 @@ static class Tests
             Fresh(word); string before = State();
             Check(Until(word), word + " runs"); Frames(1); Check(State() != before, word + " changes something");
             Check(Until("base"), word + " ends"); Frames(1); Check(State() == before, $"{word} returns: {before} -> {State()}");
-            Check(Mark.StartsWith("ab " + word + ": 50.00 ms a frame, moved 0.00 m"), "its line: " + Mark);
+            Check(Mark.Replace(" 49.99 ", " 50.00 ").StartsWith("ab " + word + ": 50.00 ms a frame, moved 0.00 m"), "its line: " + Mark);      // the clock is a float, as in Unity
         }
         Fresh(string.Join(" ", Words)); string start = State();
         Frames(145 * 2 * Words.Length * 5); Until("base"); Frames(1); Check(State() == start, "nothing adds up over five rounds: " + State());
@@ -136,13 +136,26 @@ static class Tests
 
     static void TogetherWithRenderTest()
     {
-        foreach (var (word, test) in new[] { ("haze=1", "haze=1"), ("lod=0.6", "lod=0.8"), ("occlusion=1", "occlusion=1"), ("cascades=1", "cascades=3"), ("shadow=1024", "shadow=512"), ("small=1", "small=2"), ("fade=0", "fade=0"), ("foliage=1", "foliage=1") })
+        foreach (var (word, test) in new[] { ("haze=1", "haze=1"), ("lod=0.6", "lod=0.8"), ("occlusion=1", "occlusion=1"), ("cascades=1", "cascades=3"), ("shadow=1024", "shadow=512"), ("small=1", "small=2"), ("fade=0", "fade=0"), ("fade=0+occlusion=1", "occlusion=1"), ("fade=0+occlusion=1", "fade=0"), ("foliage=1", "foliage=1") })
         {
             Fresh(word + " still=1", test); string before = State();
             Frames(2000); Until("base"); Frames(1); Check(State() == before, $"{word} against render_test {test}: {before} -> {State()}");
             Check(Debug.Lines.Any(l => l.Contains($"left out \"{word}\"")) && Until("still=1"), word + " is left out, the next word runs");
         }
         Fresh("haze still=x lod=9 nonsense=1 =1"); Frames(3000); Check(AbTest.Now == "" && Mark != "" && Debug.Lines.Count(l => l.Contains("left out")) == 5, "only bad words: it stops");
+    }
+
+    static void Together()
+    {
+        Fresh("fade=0+occlusion=1 fade=0"); string before = State();
+        Until("fade=0+occlusion=1"); Check(!faded.animateCrossFading && urp.gpuResidentDrawerEnableOcclusionCullingInCameras, "both on");
+        Until("fade=0"); Check(!faded.animateCrossFading && !urp.gpuResidentDrawerEnableOcclusionCullingInCameras, "then only the one");
+        Until("base"); Check(State() == before, "and all back");
+        foreach (var word in new[] { "fade=0+nonsense=1", "occlusion=1+", "occlusion=1+occlusion=1" })
+        {
+            Fresh(word + " still=1"); before = State(); Check(Until("still=1"), word + ": left out as a whole");
+            Until("base"); Frames(1); Check(State() == before && Debug.Lines.Any(l => l.Contains($"left out \"{word}\"")), word + " leaves nothing behind: " + State());
+        }
     }
 
     static LODGroup Fading() => new LODGroup { fadeMode = LODFadeMode.CrossFade, animateCrossFading = true };
@@ -238,7 +251,7 @@ static class Tests
 
     static int Main()
     {
-        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, RouteCutShort, RouteThatNeverStarts })
+        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, Together, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, RouteCutShort, RouteThatNeverStarts })
         {
             Console.WriteLine(test.Method.Name);
             try { test(); } catch (Exception e) { failed++; Console.WriteLine("  FAILED: " + e); }

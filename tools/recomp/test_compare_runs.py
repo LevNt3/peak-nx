@@ -129,6 +129,11 @@ class Made(unittest.TestCase):
         parts = [self.part("base"), self.part("occlusion=1", **HID)] * 5
         out = self.run_it(self.base, start(window(), *parts))
         self.assertEqual(self.value(self.switched(out), "depth prepass + main")[2], "-5.00"); self.assertIn("draws indirectly", out)
+        self.assertIn("main pass and prepass: 2000 -> 1600", out)
+
+    def test_words_together(self):
+        out = self.run_it(self.base, start(window(), *[self.part("base"), self.part("fade=0", draws=700), self.part("base"), self.part("fade=0+occlusion=1", **HID)] * 4, self.part("base")))
+        self.assertIn("fade=0: 4 times", out); self.assertIn("fade=0+occlusion=1: 4 times", out); self.assertIn("main pass and prepass: 2000 -> 700", out)
 
     def route(self, main=20.0, words=("haze=1", 2.0), end="done", scale="0.50", at="16.0 3.0 -373.0", **k):
         parts, away = [], dict(main=main / 2, tris=300, draws=400)

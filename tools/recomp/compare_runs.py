@@ -366,6 +366,9 @@ def ab_table(run):
         spots = {tuple(round(x) for x in w.at[:3]) for w, _ in g}
         print(f"\n{c}, {word}: {len(g)} times, {f'view {spot}' if spot else f'about {len(spots)} spots'}; before = without it, now = with it, noise = the same without any switch")
         rows(g, {k: high(drift[c, spot, k]) if len(drift[c, spot, k]) >= 4 else None for k in VALUES})
+        mid = lambda f, ws: statistics.median(map(f, ws)); before = [b for _, bs in g for b in bs]; now = [w for w, _ in g]
+        for name, f in (("main pass and prepass", lambda w: w.draws), ("shadow map", lambda w: w.shadow_draws)):
+            print(f"  draws, {name}: {mid(f, before):.0f} -> {mid(f, now):.0f}")
         if len(g) < 3: print("  fewer than 3 times: hints, not results")
         if any(w.hidden for w, _ in g): print("  it draws indirectly: only the times count here, and how much was culled takes gpu_profile = 2")
     if parts and not ok: print("  no part with an option has a usable one without it next to it: no statement")

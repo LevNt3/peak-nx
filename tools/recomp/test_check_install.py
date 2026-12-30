@@ -71,6 +71,15 @@ class Card(unittest.TestCase):
         for change in ({c.CODE + ".pre-island": None}, {c.CODE + ".pre-island": H(55)}, {c.LIB + c.ASIDE: H(1)}):
             steps, bad = c.rollback_steps(self.items, now | change); self.assertEqual(steps, []); self.assertEqual(len(bad), 1)
 
+    def test_loader_that_did_not_change(self):                   # it is only checked, and belongs to both builds
+        for i in self.items:
+            if i.target == c.NRO: i.kind, i.old, i.backup = "CHECK", None, ""
+        self.assertEqual(c.check_card(self.items, card(self.items)), [])
+        seen, bad = c.rehearse(self.items); self.assertEqual((bad, seen[0][1], seen[-1][1]), ([], "old", "new")); self.assertEqual(len(seen), 10)
+        self.assertFalse(any(c.NRO in s for step, _ in seen[1:] for s in step))
+        f = c.last_known(self.items); self.assertIn("a file is missing", c.state(self.items, f | {c.NRO: None})); self.assertIn("loader unknown", c.state(self.items, f | {c.NRO: H(66)}))
+        self.card = card(self.items); self.refuses("another version", files={c.NRO: H(66)})
+
     def test_a_broken_way_back_is_noticed(self):
         with mock.patch.object(c, "rollback_steps", lambda i, f: ([], [])): self.assertTrue(c.rehearse(self.items)[1])
 

@@ -59,6 +59,7 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
   shows"; not yet in a build).
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
   `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=0`.
+  Words joined with `+` are switched on together: `fade=0+occlusion=1`.
   A word whose name is also in `render_test`, or that is on already, is left out, with a line in the log.
 - `shader_swap = 1` — use the compute shaders in `switch/peak-nx/shaders/`, made by `tools/recomp/stp_mobile.py`.
 - `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).

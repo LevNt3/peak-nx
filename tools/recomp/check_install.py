@@ -33,7 +33,7 @@ BASE_SIZE = 1867571902      # on the card since 26 December; its two lists of sc
 KEEP_FREE = 200 << 20       # besides the uploads: logs and caches
 ASIDE, CONFIG_BACKUP = ".replaced", ".pre-island"
 TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"}, 2: {"fps": "1", "gpu_profile": "1", "profile": "100"},
-        "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "haze=1 still=1 occlusion=1"}}      # plays by itself: IslandRoute.cs
+        "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "fade=0 fade=0+occlusion=1 shadow=1024"}}      # plays by itself: IslandRoute.cs
 DEFAULTS = "ab profile render_test shader_swap bench skip_draws early_z trim_shaders keep_zcull fps gpu_profile".split()    # absent: as shipped
 ROUTE = b"bench = island: the game plays by itself"       # in the loaders that know it (bp_config.c)
 _sums = {}
@@ -98,8 +98,8 @@ def check_package(folder):
     folder, bad = Path(folder), []
     items, forbidden, wants_ab = manifest(folder)
     local = lambda t: folder / t[1:]
-    for t in (LIB, CODE, NRO):
-        if t not in [i.target for i in items if i.kind == "COPY"]: bad.append(f"the manifest does not copy {t}")
+    for t in (LIB, CODE, NRO):                                  # a loader that did not change stays on the card
+        if t not in [i.target for i in items if i.kind == "COPY" or t == NRO]: bad.append(f"the manifest does not copy {t}")
     if len({i.target for i in items}) != len(items): bad.append("the manifest names a file twice")
     for i in items:
         p = local(i.target)
@@ -212,7 +212,8 @@ def state(items, files):
     """What would happen if somebody started the game now."""
     by = {i.target: i for i in targets(items)}
     which = lambda t: "missing" if not files.get(t) else "new" if files[t] == by[t].sha else "old" if files[t] == by[t].old else "unknown"
-    lib, code, nro = map(which, (LIB, CODE, NRO))
+    lib, code = map(which, (LIB, CODE)); same = next((i for i in items if i.kind == "CHECK" and i.target == NRO), None)
+    nro = which(NRO) if not same else "missing" if not files.get(NRO) else lib if files[NRO] == same.sha else "unknown"
     if "missing" in (lib, code, nro): return "does not start: a file is missing"
     if lib != code: return "BROKEN: libil2cpp.so and code.apk are of different builds"
     return lib if lib == nro else f"starts, but mixed: game {lib}, loader {nro}"
