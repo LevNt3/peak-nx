@@ -7,6 +7,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Turns every colour output into a private variable, in place, and returns the new length in words (never longer).
@@ -52,4 +53,27 @@ static inline size_t spirv_drop_colour(uint32_t *w, size_t words) {
 #undef IS_OUT
 #undef OP
 #undef EACH_OP
+}
+
+/* After spirv_drop_colour: 1 if running this fragment shader has no effect at all, so the stage can be left out. It must not be able to
+ * discard, and may only write its own variables. Anything unknown counts as an effect. */
+static inline int spirv_does_nothing(const uint32_t *w, size_t words) {
+  if (words < 5 || w[3] > 1u << 20) return 0;
+  uint8_t *in = (uint8_t *)calloc(w[3], 1);                              /* id -> storage class + 1, of pointer types and pointers */
+  if (!in) return 0;
+  int nothing = 1;
+  size_t i = 5;
+  while (i < words && nothing) {
+    const uint32_t op = w[i] & 0xffff, l = w[i] >> 16;
+    if (!l || i + l > words) { nothing = 0; break; }
+    #define ID(k) (l > (k) && w[i + (k)] < w[3] ? w[i + (k)] : 0)
+    if (op == 32) in[ID(1)] = (uint8_t)(w[i + 2] < 254 ? w[i + 2] + 1 : 255);
+    else if (op == 59 || (op >= 65 && op <= 67) || op == 70 || op == 55 || op == 57 || op == 83 || op == 169 || op == 245) in[ID(2)] = in[ID(1)];   /* variable, access chains, parameter, call, copy, select, phi */
+    else if (op == 62 || op == 63 || op == 64) { const uint8_t c = in[ID(1)]; if (c != 6 + 1 && c != 7 + 1) nothing = 0; }                          /* store, copy: private or function */
+    else if (op == 252 || op == 99 || (op >= 227 && op <= 242) || op == 318 || op == 319 || op == 218 || op == 219 || (op >= 4400 && op != 5632 && op != 5633)) nothing = 0;     /* kill, image write, atomics, emit, extensions */
+    #undef ID
+    i += l;
+  }
+  free(in);
+  return nothing && i == words;
 }

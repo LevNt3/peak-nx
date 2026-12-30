@@ -62,6 +62,7 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
   `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=0`.
   Words joined with `+` are switched on together: `fade=0+occlusion=1`.
   A word whose name is also in `render_test`, or that is on already, is left out, with a line in the log.
+- `no_empty_fs = 1` — depth-only passes without a pixel program where it does nothing (see "Pixel programs that do nothing").
 - `shader_swap = 1` — use the compute shaders in `switch/peak-nx/shaders/`, made by `tools/recomp/stp_mobile.py`.
 - `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).
 - `bench = island` — the game measures the island by itself and closes, about 10 minutes (see "Island pass"). It saves nothing. Take
@@ -357,6 +358,22 @@ Done this way for island6 on 30 December 2026: one `replace-set` of four files, 
 viewer) hid `peak-nx-recomp.nro`. `make_candidate.py` therefore adds the same loader as `/switch/peak-nx-recomp/peak-nx-recomp.nro`, listed
 as "PEAK Recompiled". It finds the game in `/switch/peak-nx`, and the two loaders must always be of the same build:
 `--listed <sha256 on the card>` puts the copy into the swap.
+
+### Pixel programs that do nothing (30 December 2026, not run on Switch yet)
+
+`trim_shaders` takes the colour out of the depth prepass and the shadow map, but the empty pixel program stays, and NVK runs it for every
+pixel of every solid object: 10 M in the shadow map at the mountain. Worse, PEAK's rock shader (`W/Peak_Rock`) contains a cut-out test, so the GPU
+has to run the program before it may write the depth. Its opacity is the constant 1 and the test asks whether that is below a material value,
+which is between 0 and 1 in every material, and no script writes a larger one: it never discards.
+
+`no_empty_fs = 1` (off by default until measured) leaves the pixel stage out of depth-only pipelines when it has no effect:
+
+- `spirv_does_nothing` finds shaders without a discard and without writes; test: `switch-loader/tests/test_spirv_empty.sh`.
+- `shaders/solid.txt` on the card lists shaders whose discard never happens. To make it, each depth shader was run on the PC with thousands of random
+  values from 0 to 1, textures included; one discard and it is not on the list. 19 of 189 are solid, with all of the rock's. 139 can discard
+  (foliage, vines, `W/Peak_Standard`, characters), 31 could not be judged. The script is not part of the tools yet.
+
+The depth that gets written is the same, so the picture should be too.
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 

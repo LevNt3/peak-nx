@@ -9,6 +9,9 @@
  * trim_shaders (on unless 0): see spirv_trim.h. Pipelines that write no colour at all (depth prepass, shadow map) get
  *   their fragment shader without the colour. The vertex shader stays as it is, so positions stay bit for bit the same.
  *
+ * no_empty_fs (off unless 1, until it is measured): if nothing is left of such a fragment shader (it cannot discard and writes nothing),
+ *   or if the shader is in <root>/shaders/solid.txt (its discard never happens; the list is made on a PC from PEAK's own files), the stage is left out. The driver does not notice by itself and starts a program for every pixel of every solid object.
+ *
  * shader_swap (off unless 1, an experiment that changes the picture): compute shaders are replaced by <root>/shaders/<sum of
  *   the original>.spv if there is such a file. tools/recomp/stp_mobile.py makes one for the upscaler.
  *
@@ -25,7 +28,7 @@
 #include "bp_root.h"
 #include "spirv_trim.h"
 
-int bp_early_z = 1, bp_trim_shaders = 1, bp_shader_swap = 0, bp_keep_zcull = 0;
+int bp_early_z = 1, bp_trim_shaders = 1, bp_shader_swap = 0, bp_keep_zcull = 0, bp_no_empty_fs = 0;
 void *gpu_prof_override(const char *name);
 #define NEXT(fn) ({ static PFN_##fn p_; if (!p_) { void *o_ = gpu_prof_override(#fn); p_ = o_ ? (PFN_##fn)o_ : fn; } p_; })
 
@@ -77,8 +80,24 @@ static void find_code(VkShaderModule m, const VkShaderModuleCreateInfo *c) {
     if (*(const uint32_t *)(p + at) == 0x07230203 && *(const uint32_t *)(p + at - 4) == c->codeSize && !memcmp(p + at, c->pCode, c->codeSize < 64 ? c->codeSize : 64)) { g_code_at = at; return; }
   g_code_at = -1; debugPrintf("[vk] trim_shaders: this driver keeps its shaders somewhere else, nothing is trimmed\n");
 }
+/* The sums of shaders whose discard never happens: one hexadecimal number per line. */
+static uint64_t sum_of_code(const uint32_t *w, size_t n) { uint64_t h = 0xcbf29ce484222325ull; for (size_t i = 0; i < n; i++) h = (h ^ w[i]) * 0x100000001b3ull; return h; }
+static int is_solid(uint64_t h) {
+  static uint64_t list[1024]; static int n = -1; static Mutex m;
+  mutexLock(&m);
+  if (n < 0) {
+    char path[640]; snprintf(path, sizeof path, "%s/shaders/solid.txt", bp_game_root());
+    FILE *f = fopen(path, "r"); char line[64]; n = 0;
+    while (f && n < 1024 && fgets(line, sizeof line, f)) { char *e; const uint64_t v = strtoull(line, &e, 16); if (e == line + 16) list[n++] = v; }
+    if (f) fclose(f);
+    debugPrintf("[vk] no_empty_fs: %d shaders are listed as solid\n", n);
+  }
+  mutexUnlock(&m);
+  for (int i = 0; i < n; i++) if (list[i] == h) return 1;
+  return 0;
+}
 /* The fragment shader without its colour, or null. */
-static VkShaderModule trimmed(VkDevice d, VkShaderModule m) {
+static VkShaderModule trimmed(VkDevice d, VkShaderModule m, int *empty) {
   if (g_code_at <= 0 || !m) return VK_NULL_HANDLE;
   const uint32_t *code = (const uint32_t *)((const char *)(uintptr_t)m + g_code_at);
   const uint32_t size = code[-1];
@@ -87,6 +106,7 @@ static VkShaderModule trimmed(VkDevice d, VkShaderModule m) {
   if (!w) return out;
   memcpy(w, code, size);
   const size_t n = spirv_drop_colour(w, size / 4);
+  *empty = n && bp_no_empty_fs && (spirv_does_nothing(w, n) || is_solid(sum_of_code(code, size / 4)));
   if (n) {
     const VkShaderModuleCreateInfo c = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, n * 4, w };
     if (NEXT(vkCreateShaderModule)(d, &c, NULL, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
@@ -111,8 +131,7 @@ static uint32_t *swapped(const VkShaderModuleCreateInfo *c, size_t *size) {
   const size_t n = c->codeSize / 4; size_t i = 5;
   while (i < n && (c->pCode[i] & 0xffff) != 15 && c->pCode[i] >> 16) i += c->pCode[i] >> 16;   /* the entry point */
   if (i + 1 >= n || c->pCode[i + 1] != 5) return NULL;
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (i = 0; i < n; i++) h = (h ^ c->pCode[i]) * 0x100000001b3ull;
+  const uint64_t h = sum_of_code(c->pCode, n);
   char path[640]; snprintf(path, sizeof path, "%s/shaders/%016lx.spv", bp_game_root(), h);
   FILE *f = fopen(path, "rb");
   if (!f) return NULL;
@@ -154,15 +173,19 @@ static VkResult VKAPI_CALL t_CreateGraphicsPipelines(VkDevice d, VkPipelineCache
   for (uint32_t i = 0; i < n; i++) {
     VkGraphicsPipelineCreateInfo p = in[i]; VkPipelineDepthStencilStateCreateInfo z; VkPipelineShaderStageCreateInfo st[8];
     VkShaderModule thin = VK_NULL_HANDLE;
-    static _Atomic uint32_t early, trims;
+    static _Atomic uint32_t early, trims, gone; int empty = 0;
     if (bp_early_z && redundant_depth_write(&p)) {
       z = *p.pDepthStencilState; z.depthWriteEnable = VK_FALSE; p.pDepthStencilState = &z;
       const uint32_t t = ++early; if (t == 1 || t % 50 == 0) debugPrintf("[vk] early_z: %u motion vector pipelines without depth writes\n", t);
     }
     const int fs = bp_trim_shaders && p.stageCount <= 8 ? unseen_colour(&p) : -1;
-    if (fs >= 0 && (thin = trimmed(d, p.pStages[fs].module))) {
+    if (fs >= 0 && (thin = trimmed(d, p.pStages[fs].module, &empty))) {
       memcpy(st, p.pStages, p.stageCount * sizeof *st); st[fs].module = thin; p.pStages = st;
       const uint32_t t = ++trims; if (t == 1 || t % 50 == 0) debugPrintf("[vk] trim_shaders: %u depth and shadow pipelines without the colour\n", t);
+    }
+    if (empty) {
+      memmove(st + fs, st + fs + 1, (p.stageCount - (uint32_t)fs - 1) * sizeof *st); p.stageCount--;
+      const uint32_t t = ++gone; if (t == 1 || t % 50 == 0) debugPrintf("[vk] no_empty_fs: %u depth and shadow pipelines without a fragment shader\n", t);
     }
     const VkResult r = NEXT(vkCreateGraphicsPipelines)(d, c, 1, &p, a, &o[i]);
     if (thin) vkDestroyShaderModule(d, thin, NULL);
