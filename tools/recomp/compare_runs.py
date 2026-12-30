@@ -8,7 +8,7 @@ usage: compare_runs.py <folder with the new debug.log> [--base FOLDER ...] [--hi
 
 The loader writes a line of times per pass every 300 frames. Only such windows are compared that
   - lie on an island, were not cut short by loading, and are not from the benchmark,
-  - ran at the same GPU clock (the 720p pass always does the same work, so its time tells),
+  - ran at the same GPU clock (the upscaler's 160x90 pass always does the same work, so its time tells),
   - drew the same: draw calls and triangles of prepass and main pass within 10 %. No change that is on by default
     touches those.
 Standing still gives many windows of one view: they count as one. Earlier runs are told apart by build (what the game
@@ -42,7 +42,7 @@ ap.add_argument("--hitches", action="store_true")
 ap.add_argument("--views", action="store_true")
 ap.add_argument("--same-spot", nargs="+", default=[], metavar="BEFORE=AFTER")
 
-NEAR, SAME_CLOCK = 0.10, 0.04
+NEAR, SAME_CLOCK, CLOCK_NEAR = 0.10, 0.04, 0.08         # the pass that tells the clock varies by 4 % at one clock; stock and overclocked lie 30 % apart
 ROW = re.compile(r"\[gpu\]\s+([\d.]+) ms\s+(\d+) x (\d+)\s+color (\d+) x(\d+) depth (\d+) samples \d+( COMPUTE)?: "
                  r"([\d.]+) passes, (\d+) draws, (\d+) k triangles(.*)")
 PASSES = ["depth prepass + main", "shadow map", "motion vectors", "transparent", "upscaler 160x90", "upscaler 80x45",
@@ -73,7 +73,7 @@ class Window:
         self.shaded = collections.defaultdict(lambda: [0, 0, 0, 0])
         self.indirect_in = set()                           # the passes with indirect draws, if the loader says so (from 29 Dec on)
         self.count, self.spread = 1, {}
-        self.gpu = self.inside = self.ref2 = None
+        self.gpu = self.inside = self.ref = None
         self.stats = False
 
     def row(self, m):
@@ -88,8 +88,8 @@ class Window:
         if k == "depth prepass + main":
             self.draws += int(m[9]); self.tris += int(m[10])
         if k == "shadow map": self.shadow_draws += int(m[9]); self.shadow_tris += int(m[10])
-        if (w, h, color, n, depth) == (1280, 720, 122, 2, 0):
-            self.ref2 = ms
+        if k == "upscaler 160x90":                         # the same shader and size in every build, so it tells the clock. Not the
+            self.ref = self.ms[k]                          # 720p pass: without haze it has one output less, and new loaders time it in parts
         if re.search(r", \d+ indirect", m[11]): self.indirect_in.add(k)
         if c := SHADED.search(m[11]):
             self.stats = True
@@ -104,7 +104,7 @@ class Window:
         return self.indirect != 0
 
     def whole(self):                                       # every frame of the window drew the level
-        return (self.where.startswith("Level_") and self.gpu and self.ref2 and (self.tris or self.indirect)
+        return (self.where.startswith("Level_") and self.gpu and self.ref and (self.tris or self.indirect)
                 and all(abs(self.passes[k] - 1) < 0.05 for k in ("depth prepass + main", "upscaler 160x90")))
 
 
@@ -161,10 +161,10 @@ def views(windows):
     """Neighbouring windows with the same picture become one, with the middle of their values and their spread."""
     out, group = [], []
     for w in windows + [None]:
-        if group and not (w and w.whole() and same_picture(w, group[0]) and near(w.ref2, group[0].ref2, SAME_CLOCK)):
+        if group and not (w and w.whole() and same_picture(w, group[0]) and near(w.ref, group[0].ref, CLOCK_NEAR)):
             v = copy.copy(group[len(group) // 2])
             v.ms = collections.Counter({k: statistics.median(x.ms[k] for x in group) for k in PASSES})
-            for k in ("gpu", "inside", "fps", "ref2", "shadow_draws", "shadow_tris"): setattr(v, k, statistics.median(getattr(x, k) for x in group))
+            for k in ("gpu", "inside", "fps", "ref", "shadow_draws", "shadow_tris"): setattr(v, k, statistics.median(getattr(x, k) for x in group))
             v.shaded = {k: [statistics.median(x.shaded[k][i] for x in group) for i in range(4)] for k in PASSES}
             v.count, v.spread = len(group), {k: max(abs(f(x) - f(v)) for x in group) for k, f in VALUES.items() if f(v) is not None}
             out.append(v); group = []
@@ -176,12 +176,12 @@ def views(windows):
 def matches(w, pool):
     """The earlier views with the same workload. Only for windows whose triangles are all counted, with the counters off or on in both."""
     if w.hidden: return []
-    return [b for b in pool if b is not w and not b.hidden and b.stats == w.stats and near(w.ref2, b.ref2, SAME_CLOCK)
+    return [b for b in pool if b is not w and not b.hidden and b.stats == w.stats and near(w.ref, b.ref, CLOCK_NEAR)
             and near(w.draws, b.draws, NEAR) and near(w.tris, b.tris, NEAR)]
 
 
 def clock(w):
-    return "stock" if w.ref2 > 3.5 else "overclocked" if w.ref2 < 2.9 else "in between"
+    return "stock" if w.ref > 7.2 else "overclocked" if w.ref < 6.3 else "in between"    # 7.9 to 8.2 ms and 5.3 to 5.6 ms on the console
 
 
 def view(w):
@@ -242,7 +242,7 @@ def same_shadows(b, w):
 def refuse(b, w):
     """Why two views said to be the same spot cannot be compared, or None."""
     if b.where != w.where: return f"another level ({b.where}, {w.where})"
-    if not near(w.ref2, b.ref2, SAME_CLOCK): return f"another clock ({clock(b)}, {clock(w)}; the 720p pass took {b.ref2:.2f} and {w.ref2:.2f} ms)"
+    if not near(w.ref, b.ref, CLOCK_NEAR): return f"another clock ({clock(b)}, {clock(w)}; the upscaler's 160x90 pass took {b.ref:.2f} and {w.ref:.2f} ms)"
     if b.stats != w.stats: return "gpu_profile = 2 in only one of them: its counters cost time"
     if b.count < 2 or w.count < 2: return "not standing still: a view needs 2 windows or more in both"
     if not shadow_test(b, w) and not (0.5 < w.shadow_tris / max(b.shadow_tris, 1) < 2):
@@ -289,7 +289,7 @@ def high(xs):                                              # 9 of 10 are below
     xs = sorted(xs); return xs[int(0.9 * (len(xs) - 1) + 0.5)]
 
 
-def usable(w): return bool(w.gpu and w.ref2 and w.moved[0] < 0.3 and w.moved[1] < 3)
+def usable(w): return bool(w.gpu and w.ref and w.moved[0] < 0.3 and w.moved[1] < 3)
 
 
 def route_table(new, old):
@@ -302,7 +302,7 @@ def route_table(new, old):
             print(f"\nview {spot}: {r['name']} (before, {len(a)} parts) against {new['name']} (now, {len(b)} parts)")
             why = None
             if {w.where for w in a} != {w.where for w in b}: why = "another level"
-            elif len({clock(w) for w in a + b}) > 1 or not near(a[0].ref2, b[0].ref2, SAME_CLOCK): why = "another clock"
+            elif len({clock(w) for w in a + b}) > 1 or not near(a[0].ref, b[0].ref, CLOCK_NEAR): why = "another clock"
             elif {w.stats for w in a} != {w.stats for w in b}: why = "gpu_profile = 2 in only one of them"
             elif any(max(abs(x - y) for x, y in zip(a[0].at[:3], w.at[:3])) > 2 for w in a + b): why = "the camera stood more than 2 m away"
             elif r["test"] != new["test"]: why = f"render_test differs ({', '.join(r['test']) or 'none'}; {', '.join(new['test']) or 'none'})"
@@ -323,7 +323,7 @@ def ab_table(run):
     parts = run["ab"]
     turned = lambda a, b: abs((a - b + 180) % 360 - 180)
     def same(a, b):                                        # the same picture but for the option
-        return (a.where == b.where and near(a.ref2, b.ref2, SAME_CLOCK) and max(abs(x - y) for x, y in zip(a.at[:3], b.at[:3])) < 0.5
+        return (a.where == b.where and near(a.ref, b.ref, CLOCK_NEAR) and max(abs(x - y) for x, y in zip(a.at[:3], b.at[:3])) < 0.5
                 and turned(a.at[3], b.at[3]) < 3 and turned(a.at[4], b.at[4]) < 3)
     good = [usable(w) for w in parts]
     print(f"\nswitched on and off while standing still: {len(parts)} parts of 100 frames, {sum(good)} usable" +
@@ -426,10 +426,10 @@ def check(run):
         warn.append(f"{len(late)} heap walks while playing (up to {max(x[0] for x in late)} ms each): these are hitches")
     if not play:
         warn.append("no island in this run")
-    elif len({round(w.ref2, 1) for w in play if w.whole()}) and len({clock(w) for w in play if w.whole()}) > 1:
+    elif len({round(w.ref, 1) for w in play if w.whole()}) and len({clock(w) for w in play if w.whole()}) > 1:
         warn.append("the clock changed during the run: the two parts are listed apart")
     for c in {clock(w) for w in play if w.whole()}:
-        ratio = [w.ms["upscaler 160x90"] / w.ref2 for w in play if w.whole() and clock(w) == c]
+        ratio = [w.ms["upscaler 80x45"] / w.ref for w in play if w.whole() and clock(w) == c]
         odd = sum(not near(x, statistics.median(ratio), 0.05) for x in ratio)
         if odd:
             warn.append(f"{c}: the two passes that never change disagree in {odd} of {len(ratio)} windows: the clock moved within them")

@@ -223,6 +223,18 @@ measures every word in both views. Any button ends it. It covers the beach only:
   compares the views. It refuses another level, clock, position or other graphics settings.
 - `check_install.py ... --config pulled.txt --start route --out new.txt` makes the `config.txt`.
 
+First run on the console (30 Dec, island6, stock clocks, Medium render scale, Level_144): it finished, 56 of 56 parts count.
+Mountain 82.6 ms a frame (12.1 fps; GPU about 71 ms), sea 42.2 ms (23.7 fps; GPU about 33 ms). What each word costs, view by view:
+
+| Word | GPU, mountain | GPU, sea | Frame, mountain | Frame, sea | So |
+|---|---|---|---|---|---|
+| `haze=1` (haze always drawn, as before) | +2.0 ms in its pass | +2.0 ms | within the noise | +0.6 ms, about the noise | leaving it out stays; the gain in fps is too small to see |
+| `still=1` (still objects draw motion vectors, as before) | +2.6 ms in its pass | +0.4 ms | +5.0 ms | within the noise | leaving them out stays: about 0.7 fps at the mountain |
+| `occlusion=1` | -1.7 ms in the main pass, +1.1 ms of compute | +1.4 ms | +7.0 ms | +1.2 ms | stays off: it costs 1 fps at the mountain |
+
+Without switching, no frame after loading took longer than 185 ms; frames of 440 to 530 ms (and one of 2.5 s, four pipelines being
+built) come only in the windows where `occlusion` was switched. At the mountain the main pass takes 28 ms, the shadow map 12.5 ms.
+
 Test plan by hand, with `fps = 1` and `gpu_profile = 1`:
 
 1. One start with `ab = haze=1 still=1 occlusion=1`. Stand still for 90 seconds facing the mountain, again at two other spots and

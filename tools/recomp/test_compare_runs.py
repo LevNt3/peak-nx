@@ -119,6 +119,12 @@ class Made(unittest.TestCase):
         self.assertIn("1 left out", out); self.assertIn("no statement", out)
         self.assertIn("no statement", self.run_it(self.base, start(window(), b, self.part("haze=1", clock=1.5), b)))
 
+    def test_no_haze_draws_the_720p_pass_with_one_output(self):
+        plain = lambda s: s.replace("1280 x 720  color 122 x2", "1280 x 720  color 122 x1")     # as island6 does without haze
+        out = self.run_it(self.base, start(window(), *[plain(self.part("base")), self.part("haze=1", main=22.0)] * 4, plain(self.part("base"))))
+        self.assertNotIn("left out", out); self.assertEqual(self.value(self.switched(out), "depth prepass + main")[2], "+2.00")
+        self.assertIn("overclocked", out)
+
     def test_switched_occlusion(self):
         parts = [self.part("base"), self.part("occlusion=1", **HID)] * 5
         out = self.run_it(self.base, start(window(), *parts))
