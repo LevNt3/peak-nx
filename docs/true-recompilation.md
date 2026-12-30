@@ -206,7 +206,7 @@ before the same frame is drawn, and regroups objects when a material changes. So
 items keep their real motion. PEAK's nine particle effects and few meshes set to "no motion" are transparent and never were in
 this pass. `tools/recomp/check_motion.py` repeats the check after a PEAK update.
 
-Still open: whether the main pass is limited by vertices or by tiny triangles (`gpu_profile = 2` tells) and the shadow map
+Still open: whether vertex work or triangle setup holds up the geometry (the second benchmark cannot tell) and the shadow map
 update rate. PEAK's other full-screen effects were checked for passes that do nothing; none is left. Writing the final picture
 straight to the screen after STP could save about 0.7 ms at stock clocks, but means patching URP; not done.
 
@@ -236,6 +236,20 @@ Mountain 82.6 ms a frame (12.1 fps; GPU about 71 ms), sea 42.2 ms (23.7 fps; GPU
 
 Without switching, no frame after loading took longer than 185 ms; frames of 440 to 530 ms (and one of 2.5 s, four pipelines being
 built) come only in the windows where `occlusion` was switched. At the mountain the main pass takes 28 ms, the shadow map 12.5 ms.
+
+Second run (30 Dec, same build, clocks and spot, `gpu_profile = 2`, no `ab`): finished, 24 of 24 parts. Mountain 12.0 fps, sea 23.9 fps;
+the counters cost under 1 ms. The slowest frame after loading was 176 ms, then 129 ms: the hitches of the first run did come from `occlusion`.
+
+| Pass at the mountain | ms | Vertices | Pixels shaded | Held up by |
+|---|---|---|---|---|
+| Lit pass | 16.6 | 1.44 M | 0.14 M | geometry about 9.7 ms, pixels about 7 ms |
+| Depth prepass | 10.6 | 1.44 M | 2.19 M | geometry, about 9.8 ms |
+| Shadow map | 12.5 | 0.23 M | 10.1 M (each pixel 4.3 times) | probably pixels: geometry explains about 1.6 ms |
+| Transparent | 9.1 | 0.09 M | 0.95 M (each pixel 4.1 times) | pixels: about 10 ns each in both views |
+
+1.1 million triangles land on 230,400 pixels, almost five each. The split solves time = a x vertices + b x pixels from the two views; the prepass
+and the lit pass give the same a on their own (6.8 and 6.7 ns), which speaks for it. It cannot tell vertex work from triangle setup, and
+it does not work for the shadow map (the sea casts other shadows). STP takes a fixed 14 ms in both views.
 
 Test plan by hand, with `fps = 1` and `gpu_profile = 1`:
 
