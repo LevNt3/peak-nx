@@ -11,7 +11,7 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="*.cs;../AbTest.cs;../RenderTuning.cs" />
+    <Compile Include="*.cs;../AbTest.cs;../IslandRoute.cs;../RenderTuning.cs" />
   </ItemGroup>
   <Target Name="Mark" AfterTargets="Build">
     <Exec Command="gcc -shared -fPIC -o &quot;$(OutDir)libpeaknx.so&quot; mark.c" />

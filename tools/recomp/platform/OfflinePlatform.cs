@@ -74,7 +74,7 @@ namespace PeakNx
 
         public void StoreStats()
         {
-            if (!dirty) return;
+            if (!dirty || IslandRoute.On) return;
             try
             {
                 Directory.CreateDirectory(Dir);
@@ -113,7 +113,7 @@ namespace PeakNx
         public void RequestSave(string n, byte[] data, Action<FileResult> cb)
         {
             var r = FileResult.Succeeded;
-            try { Directory.CreateDirectory(Dir); WriteAtomic(SavePath(n), data); }
+            try { if (!IslandRoute.On) { Directory.CreateDirectory(Dir); WriteAtomic(SavePath(n), data); } }     // the benchmark saves nothing
             catch (Exception e) { Debug.LogException(e); r = FileResult.Failed; }
             cb?.Invoke(r);
         }
@@ -132,7 +132,7 @@ namespace PeakNx
         public void RequestDelete(string n, Action<FileResult> cb)
         {
             var r = FileResult.Succeeded;
-            try { File.Delete(SavePath(n)); }
+            try { if (!IslandRoute.On) File.Delete(SavePath(n)); }
             catch (Exception e) { Debug.LogException(e); r = FileResult.Failed; }
             cb?.Invoke(r);
         }

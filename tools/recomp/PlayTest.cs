@@ -1,17 +1,34 @@
 // Test-only driver: plays PEAK's real menus and a run with a virtual gamepad and saves screenshots.
-// Asleep unless config.txt has bench = 1 or env.txt has PLAYTEST=1 or TOUR=<level>, so a test build can also be played.
+// Asleep unless config.txt has bench = 1 or bench = island (platform/IslandRoute.cs), or env.txt has PLAYTEST=1 or TOUR=<level>, so a test build can also be played.
 using System; using System.Collections; using System.IO; using System.Linq; using UnityEngine; using UnityEngine.InputSystem; using UnityEngine.InputSystem.LowLevel; using UnityEngine.Profiling; using UnityEngine.SceneManagement; using UnityEngine.UI; using Zorro.Core;
 public class PlayTest : MonoBehaviour {
   static string Out => Environment.GetEnvironmentVariable("PROBE_OUT") ?? Application.persistentDataPath;
   [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-  public static void Boot(){ if(Tour==null&&!Bench&&Environment.GetEnvironmentVariable("PLAYTEST")==null) return; var g=new GameObject("PlayTest"); DontDestroyOnLoad(g); g.AddComponent<PlayTest>(); }
+  public static void Boot(){ if(Tour==null&&!Bench&&!Island&&Environment.GetEnvironmentVariable("PLAYTEST")==null) return; var g=new GameObject("PlayTest"); DontDestroyOnLoad(g); g.AddComponent<PlayTest>(); }
   static void L(string s)=>Debug.Log("[PLAY] "+s);
   int errors; Gamepad pad; GamepadState st;
   void Awake(){ Application.logMessageReceived+=(m,t,k)=>{ if(k==LogType.Exception){ errors++; if(errors<60) L("EXC "+m.Split('\n')[0]+" @ "+(t??"").Split('\n').FirstOrDefault()); } }; }
   void Start(){ pad=InputSystem.AddDevice<Gamepad>(); StartCoroutine(Run()); }
-  void Update(){ InputSystem.QueueStateEvent(pad,st); }
+  void Update(){ InputSystem.QueueStateEvent(pad,st); if(Island&&!ending&&PeakNx.IslandRoute.Ended(isle,Pressed)) End(); }
+  // bench = island: the game's side of platform/IslandRoute.cs
+  static bool Island=>PeakNx.IslandRoute.On;
+  readonly Isle isle=new(); bool ending;
+  bool Pressed=>Gamepad.all.Any(p=>p!=pad&&p.allControls.OfType<UnityEngine.InputSystem.Controls.ButtonControl>().Any(b=>b.wasPressedThisFrame));
+  void End(){ ending=true; StopAllCoroutines(); st=default; StartCoroutine(Close()); }
+  IEnumerator Close(){ yield return new WaitForSecondsRealtime(2); L("DONE"); Application.Quit(); }
+  class Isle : PeakNx.IIsland {
+    const float Hour=10; CameraOverride cam; Vector3? at; static Character Me=>Character.localCharacter;
+    public bool Ready=>Me&&!LoadingScreenHandler.loading&&MainCamera.instance&&DayNightManager.instance&&Problem==null&&Me.data.passedOutOnTheBeach<=0&&!Me.data.passedOut&&Me.data.isGrounded;
+    public string Problem=>!Photon.Pun.PhotonNetwork.OfflineMode||Photon.Pun.PhotonNetwork.PlayerList.Length>1?"not alone and offline":!Me?"no player":Me.data.dead||Me.data.fullyPassedOut?"the player is down":null;
+    public void Face(float yaw,float pitch){ if(Me) Me.data.lookValues=new Vector2(yaw,pitch); }
+    public void Hold(float yaw,float pitch){ var c=MainCamera.instance.transform; at??=c.position; if(!cam) cam=new GameObject("PeakNx.View").AddComponent<CameraOverride>();
+      cam.fov=c.GetComponent<Camera>().fieldOfView; cam.transform.SetPositionAndRotation(at.Value,Quaternion.Euler(-pitch,yaw,0)); cam.DoOverride(); Keep(); }
+    public void Keep(){ if(cam&&DayNightManager.instance) DayNightManager.instance.timeOfDay=Hour; }
+    public void Release(){ if(!cam) return; if(MainCamera.instance) MainCamera.instance.SetCameraOverride(null); Destroy(cam.gameObject); cam=null; }
+  }
+  static void Pin(int level){ var maps=SingletonAsset<MapBaker>.Instance; NextLevelService.debugLevelIndexOffset=level-GameHandler.GetService<NextLevelService>().NextLevelIndexOrFallback%maps.ScenePaths.Length; if(NextLevelService.debugLevelIndexOffset<0) NextLevelService.debugLevelIndexOffset+=maps.ScenePaths.Length; }
   int shot;
-  IEnumerator Shot(string n){ yield return new WaitForEndOfFrame(); var x=ScreenCapture.CaptureScreenshotAsTexture(); File.WriteAllBytes(Path.Combine(Out,$"play_{shot++:00}_{n}.png"),ImageConversion.EncodeToPNG(x)); Destroy(x);
+  IEnumerator Shot(string n){ if(Island){ L("at "+n); yield break; } yield return new WaitForEndOfFrame(); var x=ScreenCapture.CaptureScreenshotAsTexture(); File.WriteAllBytes(Path.Combine(Out,$"play_{shot++:00}_{n}.png"),ImageConversion.EncodeToPNG(x)); Destroy(x);
     L($"shot {n} scene={SceneManager.GetActiveScene().name} char={(Character.localCharacter?Character.localCharacter.Center.ToString():"none")} fps={1f/Time.smoothDeltaTime:F0} alloc={Profiler.GetTotalAllocatedMemoryLong()>>20}MB mono={Profiler.GetMonoUsedSizeLong()>>20}MB"); }
   IEnumerator Until(string what, Func<bool> f, float max){ float t=Time.realtimeSinceStartup; while(!f()){ if(Time.realtimeSinceStartup-t>max){ L("TIMEOUT "+what); yield return Shot("timeout_"+what); Application.Quit(1); yield break; } yield return null; } L($"{what} after {Time.realtimeSinceStartup-t:F1}s"); }
   static long Size(Texture t){ var f=t.graphicsFormat; if(f==0) return 0; long n=0; int d=t is Texture3D v?v.depth:t is Texture2DArray a?a.depth:t is Cubemap?6:t is CubemapArray c?6*c.cubemapCount:t is RenderTexture r?Math.Max(1,r.volumeDepth)*(r.dimension==UnityEngine.Rendering.TextureDimension.Cube?6:1):1;
@@ -51,7 +68,7 @@ public class PlayTest : MonoBehaviour {
     L("TOUR DONE"); yield return new WaitForSecondsRealtime(65); L("DONE"); Application.Quit();   // the loader saves the pipelines once a minute
   }
   // BENCH=1: measures on the console what each part of the picture costs. The loader prints GPU time per pass at every mark.
-  static bool Bench => Environment.GetEnvironmentVariable("BENCH")!=null;
+  static bool Bench => Environment.GetEnvironmentVariable("BENCH")=="1";
   [System.Runtime.InteropServices.DllImport("peaknx")] static extern void peaknx_mark(string what);
   static UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset Urp=>(UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset)UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
   static UnityEngine.Rendering.Universal.UniversalRendererData Rend=>(UnityEngine.Rendering.Universal.UniversalRendererData)Urp.rendererDataList[0];
@@ -93,13 +110,14 @@ public class PlayTest : MonoBehaviour {
     Click("offline"); yield return new WaitForSecondsRealtime(5); yield return Shot("menu");
     if(SceneManager.GetActiveScene().name=="Title"){ var mm=FindAnyObjectByType<MainMenu>(FindObjectsInactive.Include); if(mm) mm.playSoloButton.onClick.Invoke(); }
     yield return Until("Airport",()=>SceneManager.GetActiveScene().name=="Airport"&&Character.localCharacter,90);
-    yield return new WaitForSecondsRealtime(6); yield return Shot("airport"); Mem("airport");
+    yield return new WaitForSecondsRealtime(6); yield return Shot("airport"); if(!Island) Mem("airport");
     yield return Until("Loaded",()=>!LoadingScreenHandler.loading,180);
     if(Bench) yield return BenchHere("airport",true);
-    if(Tour!=null){ yield return All("airport"); var maps=SingletonAsset<MapBaker>.Instance; L("levels "+string.Join(" ",maps.BiomeIDs));
-      NextLevelService.debugLevelIndexOffset=int.Parse(Tour)-GameHandler.GetService<NextLevelService>().NextLevelIndexOrFallback; if(NextLevelService.debugLevelIndexOffset<0) NextLevelService.debugLevelIndexOffset+=maps.ScenePaths.Length; }
+    if(Tour!=null){ yield return All("airport"); var maps=SingletonAsset<MapBaker>.Instance; L("levels "+string.Join(" ",maps.BiomeIDs)); Pin(int.Parse(Tour)); }
+    if(Island){ if(isle.Problem is string why){ L("route: "+why); End(); yield break; } Pin(PeakNx.IslandRoute.Level); }
     FindAnyObjectByType<AirportCheckInKiosk>().StartGame(0);
     yield return Until("Level",()=>SceneManager.GetActiveScene().name.StartsWith("Level_")&&Character.localCharacter,180);
+    if(Island){ yield return new WaitForSecondsRealtime(20); L($"route: {SceneManager.GetActiveScene().name}, render scale {Urp.renderScale:F2}, lod {QualitySettings.lodBias:F2}, shadows {Urp.shadowDistance:F0} m x{Urp.shadowCascadeCount}"); yield return PeakNx.IslandRoute.Run(isle); End(); yield break; }
     yield return new WaitForSecondsRealtime(12); yield return Shot("level_start"); Mem("level"); if(Tour!=null){ yield return TourLevel(); yield break; } if(Bench){ yield return BenchLevel(); yield break; }
     yield return new WaitForSecondsRealtime(15); yield return Shot("level_awake");
     var p0=Character.localCharacter.Center;

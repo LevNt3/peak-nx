@@ -25,13 +25,20 @@ namespace PeakNx
 
         public static void Boot()
         {
+            if (IslandRoute.On && Type.GetType("PlayTest, PlayTest") == null)
+            {
+                // Without the driver somebody would play a run that is not saved.
+                Debug.Log("[peak-nx] bench = island needs a test build: closing. Take the line out of config.txt to play.");
+                Application.Quit();
+                return;
+            }
             var g = new GameObject("PeakNx.RenderTuning");
             DontDestroyOnLoad(g);
             CountDecals();
             Trial.Read();
             g.AddComponent<RenderTuning>();
             if (Environment.GetEnvironmentVariable("PEAKNX_FPS") != null) g.AddComponent<FpsCounter>();
-            if (Environment.GetEnvironmentVariable("PEAKNX_AB") != null) g.AddComponent<AbTest>();
+            if (Environment.GetEnvironmentVariable("PEAKNX_AB") != null && !IslandRoute.On) g.AddComponent<AbTest>();
         }
 
         void OnEnable() => SceneManager.sceneLoaded += OnSceneLoaded;
@@ -269,7 +276,7 @@ namespace PeakNx
             frames++;
             float now = Time.realtimeSinceStartup;
             if (now - since < 0.5f) return;
-            text = Mathf.RoundToInt(frames / (now - since)) + " fps" + (AbTest.Now == "" ? "" : "  " + AbTest.Now);
+            text = Mathf.RoundToInt(frames / (now - since)) + " fps" + (AbTest.Now == "" ? "" : "  " + AbTest.View + " " + AbTest.Now);
             since = now;
             frames = 0;
         }

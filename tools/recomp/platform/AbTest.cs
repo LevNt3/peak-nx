@@ -18,7 +18,7 @@ namespace PeakNx
     sealed class AbTest : MonoBehaviour
     {
         const int Settle = 45, Measure = 100;       // frames; the upscaler and the frames under way need some to settle
-        internal static string Now = "";
+        internal static string Now = "", View = "";     // View: IslandRoute.cs
         [DllImport("peaknx")] static extern void peaknx_mark(string what);
 
         static bool OnIsland => SceneManager.GetActiveScene().name.Contains("Level_") && Camera.main != null;
@@ -28,16 +28,32 @@ namespace PeakNx
         void OnEnable() => StartCoroutine(Run());
         void OnDisable() { StopAllCoroutines(); Restore(); }       // a stopped coroutine does not clean up after itself
 
-        static void Restore()
+        internal static void Restore()
         {
             var u = undo;
             undo = null; Now = "";
             u?.Invoke();
         }
 
+        internal static List<string> Words() => new List<string>((Environment.GetEnvironmentVariable("PEAKNX_AB") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries));
+
+        // One view of the route: a part without any word before, between and after the others, at least three.
+        internal static IEnumerator Round(List<string> words, string view)
+        {
+            View = view;
+            yield return Part(null, null);
+            foreach (var word in words.ToArray())
+            {
+                yield return Part(word, words);
+                yield return Part(null, null);
+            }
+            for (int i = words.Count; i < 2; i++) yield return Part(null, null);
+            View = "";
+        }
+
         static IEnumerator Run()
         {
-            var words = new List<string>((Environment.GetEnvironmentVariable("PEAKNX_AB") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            var words = Words();
             while (words.Count > 0)
             {
                 if (!OnIsland) { yield return null; continue; }
@@ -85,7 +101,7 @@ namespace PeakNx
                 }
                 var angles = facing.eulerAngles;
                 peaknx_mark(FormattableString.Invariant(
-                    $"ab {Now}: {(Time.realtimeSinceStartup - start) / Measure * 1000:F2} ms a frame, moved {away:F2} m {turned:F1} deg, at {at.x:F1} {at.y:F1} {at.z:F1} facing {angles.y:F0} {angles.x:F0}"));
+                    $"ab {Now}: {(Time.realtimeSinceStartup - start) / Measure * 1000:F2} ms a frame, moved {away:F2} m {turned:F1} deg, at {at.x:F1} {at.y:F1} {at.z:F1} facing {angles.y:F0} {angles.x:F0}") + (View == "" ? "" : ", view " + View));
             }
             finally { Restore(); }
         }

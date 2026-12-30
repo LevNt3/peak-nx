@@ -11,6 +11,8 @@ using UnityEngine.SceneManagement;
 static class Tests
 {
     [DllImport("peaknx")] static extern IntPtr last_mark();
+    [DllImport("peaknx")] static extern IntPtr all_marks();
+    [DllImport("peaknx")] static extern void forget_marks();
     static string Mark => Marshal.PtrToStringUTF8(last_mark());
 
     static UniversalRenderPipelineAsset urp;
@@ -151,9 +153,78 @@ static class Tests
         Check(late.GetShaderPassEnabled(""), "one that was on all along stays on until the next scene");
     }
 
+    // The game's side of the route, and PlayTest.cs around it.
+    class Isle : MonoBehaviour, IIsland
+    {
+        public bool ready = true, held, button, closed; public string problem; public int keeps, kept; public Vector3 spawn = new Vector3 { x = 16, y = 3, z = -373 };
+        public bool Ready => ready; public string Problem => problem;
+        public void Face(float yaw, float pitch) => Check(!held, "turned while held");
+        public void Hold(float yaw, float pitch)
+        {
+            Check(!held && AbTest.Now == "", "held between parts"); held = true;
+            Camera.main.transform.position = spawn; Camera.main.transform.rotation = new Quaternion { eulerAngles = new Vector3 { x = (360 - pitch) % 360, y = yaw } };
+        }
+        public void Keep() { keeps++; if (held) kept++; }
+        public void Release() { held = false; }
+        public void Begin() => StartCoroutine(Go());
+        System.Collections.IEnumerator Go() { yield return IslandRoute.Run(this); closed = true; }
+        void Update() { if (!closed && IslandRoute.Ended(this, button)) { StopAllCoroutines(); closed = true; } }
+        void LateUpdate() { if (AbTest.Now != "") Check(held, "a part without a held view"); }
+    }
+    static Isle isle;
+    static string[] Marks => Marshal.PtrToStringUTF8(all_marks()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    static string LastLog => Debug.Lines.Last(l => l.Contains("route: "));
+    static void Route(string words, bool ready = true) { Fresh(); Environment.SetEnvironmentVariable("PEAKNX_AB", words); forget_marks(); isle = new Isle { ready = ready }; isle.Begin(); }
+    static int Play(int frames) { int n = 0; for (; n < frames && !isle.closed; n++) MonoBehaviour.Frame(tuning, isle); return n; }
+
+    static void RouteFromStartToEnd()
+    {
+        Route("haze=1 still=1"); string before = State(); int n = Play(100000);
+        Check(isle.closed && !isle.held && AbTest.Now == "" && State() == before && LastLog.EndsWith("route: done"), "ends and leaves nothing behind: " + LastLog);
+        var one = new[] { "base", "haze=1", "base", "still=1", "base" };
+        var want = Enumerable.Range(0, IslandRoute.Rounds).SelectMany(_ => new[] { "mountain", "away" }.SelectMany(v => one.Select(w => v + " " + w)));
+        var got = Marks.Select(m => m.Split("view ")[1] + " " + m.Split(' ')[1].TrimEnd(':'));
+        Check(got.SequenceEqual(want), "order of the parts: " + string.Join(", ", got.Take(12)));
+        Check(Marks.All(m => m.Contains("moved 0.00 m 0.0 deg, at 16.0 3.0 -373.0 facing " + (m.EndsWith("mountain") ? "0 345" : "180 0"))), "the same two views every time: " + Marks[0] + " / " + Marks.Last());
+        Check(isle.kept > 145 * Marks.Length - 10, "the sun is held all the time");
+        Console.WriteLine($"  {n} frames, {Marks.Length} parts, e.g. {Marks[1]}");
+    }
+
+    static void RouteWithoutWords()
+    {
+        foreach (var words in new[] { null, "nonsense=1" })
+        {
+            Route(words); Play(100000); Check(LastLog.EndsWith("route: done"), "ends");
+            Check(Marks.Length >= 3 * 2 * IslandRoute.Rounds && Marks.All(m => m.StartsWith("ab base:")), $"at least three parts a view without any word ({words}): {Marks.Length}");
+        }
+    }
+
+    static void RouteCutShort()
+    {
+        // before, while turning, settling and measuring, in a part with and without the word, in the second view
+        foreach (int at in new[] { 0, 5, 30, 70, 150, 230, 330, 700, 1500 }) foreach (bool button in new[] { true, false })
+        {
+            Route("lod=0.6 occlusion=1"); string before = State(); Play(at);
+            if (button) isle.button = true; else isle.problem = "the player is down";
+            string s = $"frame {at}, {(button ? "button" : "problem")}: ";
+            Check(Play(3) <= 2 || at == 0 && !button, s + "ends at once"); if (!isle.closed) continue;
+            Check(!isle.held && AbTest.Now == "" && State() == before, s + "everything is back: " + State());
+            Check(LastLog.EndsWith(button ? "a button was pressed" : "the player is down"), s + LastLog);
+            int marks = Marks.Length; for (int i = 0; i < 300; i++) MonoBehaviour.Frame(tuning, isle); Check(Marks.Length == marks && isle.routines.Count == 0, s + "nothing goes on");
+        }
+    }
+
+    static void RouteThatNeverStarts()
+    {
+        Route("haze=1", ready: false); int n = Play(100000);
+        Check(n > 1100 && n < 1300 && Marks.Length == 0 && LastLog.EndsWith("did not get up"), $"gives up after a minute: {n} frames, {LastLog}");
+        Environment.SetEnvironmentVariable("BENCH", "1"); Check(!IslandRoute.On, "bench = 1 is the old benchmark");
+        Environment.SetEnvironmentVariable("BENCH", "island"); Check(IslandRoute.On, "bench = island"); Environment.SetEnvironmentVariable("BENCH", null); Check(!IslandRoute.On, "off without it");
+    }
+
     static int Main()
     {
-        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo })
+        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, RouteCutShort, RouteThatNeverStarts })
         {
             Console.WriteLine(test.Method.Name);
             try { test(); } catch (Exception e) { failed++; Console.WriteLine("  FAILED: " + e); }
