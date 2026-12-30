@@ -53,6 +53,7 @@ void diag_futex_spin(const void *obj);
 /* Main render loop calls this once per frame so the watchdog can see progress.
  * `frame` is the current frame index (recorded for the dump header). */
 void diag_frame(int frame);
+uint64_t diag_last_frame(void);              /* its tick, 0 before the first */
 
 /* Spawn the watchdog. Idempotent. Call once after boot, before the loop. */
 void diag_watchdog_start(void);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes an install candidate from the last build: make_candidate.py <new folder> <title> --like <earlier candidate> [--installed .name]
+"""Makes an install candidate from the last build: make_candidate.py <new folder> <title> --like <earlier candidate> [--installed .name] [--listed sha256]
 
 --installed: the earlier candidate is on the card now. This one then replaces its files and keeps them there with that ending; a loader
 that did not change is only checked. The folder gets switch/peak-nx (without base.apk and levels, which are on the card), the symbol files for the profile, MANIFEST.txt and
@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("out", type=Path); ap.add_argument("title"); ap.add_argument("--like", type=Path, required=True)
 ap.add_argument("--installed", metavar="SUFFIX", help="the earlier candidate is what the card has now; its files are kept with this ending, e.g. .island6")
+ap.add_argument("--listed", metavar="SHA256", help="the loader in the homebrew list that is on the card now: it is swapped together with the rest")
 a = ap.parse_args(); out = a.out.absolute()
 git = lambda *x: subprocess.run(["git", "-C", ROOT, *x], capture_output=True, text=True, check=True).stdout.strip()
 if git("status", "--short", "--untracked-files=no"): sys.exit("uncommitted changes: the manifest could not say what this is")
@@ -49,8 +50,9 @@ for kind, names in (("COPY", [t for t in (c.LIB, c.CODE, c.NRO) if t not in same
         lines += [f"  replaces  {old.old}  (last known)", f"  backup    {old.backup}"] if kind == "COPY" else []
         lines += [""]
         if kind == "CHECK" and old.sha != c.sha(p): sys.exit(f"{t} differs from {a.like.name}: it would have to be copied as well")
-lines += ["NEW FILE: push it alone, after making its folder. Not part of the swap, and nothing depends on it.", "", f"COPY  {c.LISTED}",
-          f"  source    {listed}", f"  size      {listed.stat().st_size}", f"  sha256    {c.sha(listed)}", "  replaces  nothing", ""]
+lines += ["SWAPPED TOGETHER with the others: the loader that the homebrew list starts." if a.listed else
+          "NEW FILE: push it alone, after making its folder. Not part of the swap, and nothing depends on it.", "", f"COPY  {c.LISTED}",
+          f"  source    {listed}", f"  size      {listed.stat().st_size}", f"  sha256    {c.sha(listed)}", *([f"  replaces  {a.listed}  (last known)", f"  backup    {c.LISTED}{keep}"] if a.listed else ["  replaces  nothing"]), ""]
 setting = "\n  ".join(f"{k} = {v}" for k, v in c.TEST["route"].items())
 more = f" --config-backup {keep}" if keep != c.CONFIG_BACKUP else ""
 lines += [f"base.apk stays on the card ({c.BASE_SIZE} bytes).", "", f"""CONFIG  /switch/peak-nx/config.txt, made from the card's own: check_install.py <this folder> --config pulled.txt --start route --out new.txt

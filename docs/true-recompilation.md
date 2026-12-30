@@ -264,6 +264,9 @@ measures every word in both views. Any button ends it. It covers the beach only:
 - `compare_runs.py <folder>` prints a table per word and view. For two builds, one run each: `compare_runs.py <new> --base <old>`
   compares the views. It refuses another level, clock, position or other graphics settings.
 - `check_install.py ... --config pulled.txt --start route --out new.txt` makes the `config.txt`.
+- Nobody is there to close a benchmark that hangs, so the loader does (`bench_guard.c`, only with `bench = island`): 120 s without a
+  new frame, 420 s without a first one, or 20 minutes in all (`bench_limit = seconds` shortens that) end PEAK. It asks the system
+  first; 10 s later the process ends itself. It cannot help when the Switch's own system hangs. Tested on the PC, not on a Switch.
 - Without `ab` it measures only the plain picture: 24 parts, about 4 minutes on the island. With `gpu_profile = 2` the log also has the
   vertices and pixels each pass shades. `compare_runs.py` prints every pass of both views with them, to tell geometry from pixels.
 
@@ -340,7 +343,12 @@ and hashes are right; the safe procedure is in `check_install.py --help`:
 - `config.txt` is made from the card's own. Its backup is `config.txt.pre-island` (`config.txt.old` is taken); if that name is
   taken too, `--config-backup .pre-island2`. Backups are never overwritten or deleted.
 
-Not done on a Switch yet.
+Done this way for island6 on 30 December 2026: one `replace-set` of four files, checked by hash afterwards.
+
+**Homebrew list.** sphaira looks for `<folder>/<folder>.nro` first and then skips the rest of that folder, so `peak-nx.nro` (the older
+viewer) hid `peak-nx-recomp.nro`. `make_candidate.py` therefore adds the same loader as `/switch/peak-nx-recomp/peak-nx-recomp.nro`, listed
+as "PEAK Recompiled". It finds the game in `/switch/peak-nx`, and the two loaders must always be of the same build:
+`--listed <sha256 on the card>` puts the copy into the swap.
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 

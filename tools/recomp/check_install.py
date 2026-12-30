@@ -35,8 +35,9 @@ KEEP_FREE = 200 << 20       # besides the uploads: logs and caches
 ASIDE, CONFIG_BACKUP = ".replaced", ".pre-island"
 TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"}, 2: {"fps": "1", "gpu_profile": "1", "profile": "100"},
         "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "fade=0 fade=0+occlusion=1 shadow=1024"}}      # plays by itself: IslandRoute.cs
-DEFAULTS = "ab profile render_test shader_swap bench skip_draws early_z trim_shaders keep_zcull fps gpu_profile".split()    # absent: as shipped
+DEFAULTS = "ab profile render_test shader_swap bench bench_limit skip_draws early_z trim_shaders keep_zcull fps gpu_profile".split()    # absent: as shipped
 ROUTE = b"bench = island: the game plays by itself"       # in the loaders that know it (bp_config.c)
+GUARD = b"[guard] the benchmark is ended: "                # in the loaders that close PEAK when that benchmark hangs (bench_guard.c)
 _sums = {}
 
 
@@ -136,6 +137,7 @@ def check_package(folder):
 def check_route(code_apk, nro):
     """The benchmark that plays by itself needs the loader (saves nothing), the game code and its start in the lists."""
     bad = [] if ROUTE in nro else ["this loader does not know bench = island and would let it save"]
+    if GUARD not in nro: bad.append("this loader does not end a benchmark that hangs")
     with zipfile.ZipFile(code_apk) as z:
         one = lambda end: next(z.read(n) for n in z.namelist() if n.endswith(end))
         if b"IslandRoute\0" not in one("global-metadata.dat"): bad.append("the game code has no IslandRoute")

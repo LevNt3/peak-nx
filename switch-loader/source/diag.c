@@ -65,6 +65,7 @@ static __thread DiagThread *self;       /* this thread's slot (host TLS)        
 
 static volatile int      g_frame = -1;
 static volatile uint64_t g_last_progress;   /* tick of last diag_frame()           */
+static volatile uint64_t g_last_frame;      /* the same, but 0 until there was one  */
 static volatile int      g_wd_started;
 static Thread            g_wd_thread;
 
@@ -223,8 +224,9 @@ void diag_futex_spin(const void *obj) {
 
 void diag_frame(int frame) {
   g_frame = frame;
-  g_last_progress = now_tick();
+  g_last_progress = g_last_frame = now_tick();
 }
+uint64_t diag_last_frame(void) { return g_last_frame; }
 
 /* ------------------------------------------------------------------ watchdog */
 static uint64_t prev_waits[DIAG_MAX_THREADS];

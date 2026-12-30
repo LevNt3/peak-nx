@@ -11,6 +11,7 @@
 
 #include "android_native_unity.h"
 #include "asset_pack.h"
+#include "bench_guard.h"
 #include "bp_config.h"
 #include "bp_net.h"
 #include "bp_root.h"
@@ -225,6 +226,7 @@ int main(int argc, char *argv[]) {
   bp_resolve_game_root(argc, argv);      /* first: debug.log lives there */
   bp_config_load();
   crash_log_init(); wd_log_init(); io_log_init();
+  if (bp_no_saves) bench_guard_start();
   { void stderr_to_log(void); stderr_to_log(); }
   debugPrintf("[boot] === PEAK for Switch, Unity 6000.3.15f1, PEAK " CS_VERSION_NAME " ===\n");
   bp_root_report(argc, argv);

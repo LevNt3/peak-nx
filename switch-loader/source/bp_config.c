@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bench_guard.h"
 #include "bp_config.h"
 #include "bp_root.h"
 #include "config.h"
@@ -55,6 +56,7 @@ void bp_config_load(void) {
       if (!strcmp(val, "island")) { setenv("BENCH", "island", 1); bp_no_saves = 1; }        /* IslandRoute.cs */
       else if (atoi(val)) setenv("BENCH", "1", 1);
     }
+    else if (!strcmp(key, "bench_limit")) { const int s = atoi(val); if (s >= 30 && s < bp_bench_limit) bp_bench_limit = s; }
     else if (!strcmp(key, "fps")) { if (atoi(val)) setenv("PEAKNX_FPS", "1", 1); }        /* RenderTuning.cs */
     else if (!strcmp(key, "render_test")) setenv("PEAKNX_RENDER", val, 1);                 /* RenderTuning.cs, class Trial */
     else if (!strcmp(key, "ab")) { if (*val) setenv("PEAKNX_AB", val, 1); }               /* AbTest.cs */

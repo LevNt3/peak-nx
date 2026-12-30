@@ -97,6 +97,7 @@ class Config(unittest.TestCase):
         s = c.settings(c.config_for(self.OLD, 2)); self.assertNotIn("ab", s); self.assertEqual(s["profile"], "100")
         route = c.config_for(self.OLD, "route"); self.assertEqual(c.settings(route)["bench"], "island")
         self.assertNotIn("bench", c.settings(c.config_for(route, 1)), "back to playing: the benchmark is off again")
+        self.assertNotIn("bench_limit", c.settings(c.config_for(route + "bench_limit = 60\n", 1)))
 
     def test_the_old_one_is_refused(self):
         bad = "\n".join(c.check_config(self.OLD, 1))
@@ -139,6 +140,11 @@ class Package(unittest.TestCase):
         self.put(c.NRO[1:], TESTB); self.says("not the file in the manifest"); self.says("does not know it")
         self.accept(c.NRO, TESTB); self.says("the test needs the setting ab"); self.says("another build than the .nro")
         self.accept(c.NRO, DIAG / "island3" / c.NRO[1:]); self.says("forbidden loader")
+
+    def test_loader_that_cannot_end_a_hanging_benchmark(self):
+        code = self.d / c.CODE[1:]
+        self.assertIn("this loader does not end a benchmark that hangs", c.check_route(code, c.ROUTE))
+        self.assertNotIn("this loader does not end a benchmark that hangs", c.check_route(code, c.ROUTE + c.GUARD))
 
     def test_benchmark_that_is_not_there(self):                  # island5 with a manifest that promises it
         self.put("MANIFEST.txt", (self.d / "MANIFEST.txt").read_text() + "\n  bench = island\n"); self.sums()
