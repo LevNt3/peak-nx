@@ -157,6 +157,14 @@ class Made(unittest.TestCase):
         self.assertEqual(row, ["4000", "500", "25%", "461", "2.0", "5.0", "43.4"])       # 20 ms over 4000 k vertices and 461 k pixels
         self.assertIn("ns/vertex", far); self.assertNotIn("switched on and off", out); self.assertNotIn("no comparison was possible", out)
 
+    def test_which_shader_covers_the_screen(self):               # the line as gpu_prof.c writes it (test_gpu_prof.c)
+        line = "[shader]   5.00 ms   640 x 360  color 122 depth 126 subpass 1: d0aa6218672cf5ab 3 words, blend 1 6>7, depth write 0 test 6, cull 0: 200.0 draws, 3000 triangles, 7000 vertices, 460800 pixels"
+        log = self.route(words=("base", 0.0)); self.assertNotIn("by shader", self.run_it(self.base, log))
+        log = re.sub(r"(?m)^(\[gpu\]   .*COMPUTE.*)$", lambda m: m[1] + "\n" + line, log); self.assertIn("[shader]", log)
+        out = self.run_it(self.base, log)
+        self.assertEqual(out.count("by shader"), 2)
+        self.assertRegex(out, r"640x360 +2  d0aa6218672cf5ab   5.00     200    3000      460.8    2.00  blend 1 6>7, depth write 0 test 6, cull 0")
+
     def test_two_builds_on_the_route(self):
         out = self.run_it(self.route(), self.route(main=17.0)); cut = out[out.index("\nview mountain:"):]
         self.assertIn("(now, 8 parts)", cut.split("\n\n")[0])          # only those without an option

@@ -64,6 +64,9 @@ def kind(w, h, color, n, depth, compute):                  # color 38: the prepa
     return None
 
 
+SHADER = re.compile(r"\[shader\]\s+([\d.]+) ms\s+(\d+) x (\d+)\s+color (\d+) depth (\d+) subpass (\d+): (\w+) (\d+) words, (blend.*?): ([\d.]+) draws, (\d+) triangles, (\d+) vertices, (\d+) pixels")
+
+
 class Window:
     def __init__(self, fps, over50, where, line):
         self.fps, self.over50, self.where, self.line = fps, over50, where, line
@@ -76,6 +79,7 @@ class Window:
         self.each = {}                                     # every line on its own: ms, passes, draws, triangles, and what was shaded
         self.gpu = self.inside = self.ref = None
         self.stats = False
+        self.shaders = {}                                  # gpu_profile = 3: (pass, shader, how it blends) -> ms, draws, triangles, vertices, pixels
 
     def row(self, m):
         ms, w, h, color, n, depth = float(m[1]), *(int(m[i]) for i in range(2, 7))
@@ -134,6 +138,7 @@ def runs(text, name):
                         if x := re.search(r"(\d+) indirect", l): w.indirect = int(x[1])
                     else: gpu = False
                 elif gpu and w and (m := ROW.match(l)): w.row(m)
+                elif gpu and w and (m := SHADER.match(l)): w.shaders[f"{m[2]}x{m[3]}", int(m[4]), int(m[6]), m[7], m[9]] = [float(m[i]) for i in (1, 10, 11, 12, 13)]
                 elif m := re.match(r"\[heap\] walked in (\d+) ms: (\d+) MB in use, the count was off by (-?\d+) (KB|bytes)", l):
                     run["heap"].append((int(m[1]), int(m[2]), int(m[3]), m[4], where, len(run["windows"])))
             run["test"] = [x for pat in NOT_DEFAULT for x in dict.fromkeys(re.findall(pat, part))]
@@ -343,6 +348,20 @@ def view_table(run):
                                           "  A pass held up by pixels costs the same ns/pixel in both views; one held up by geometry the same ns/vertex.")
 
 
+def shader_table(run):
+    """gpu_profile = 3: which shader costs what inside a pass, view by view."""
+    for spot in sorted({w.spot for w in run["ab"] if w.spot and w.shaders}, reverse=True):
+        g = [w for w in run["ab"] if w.spot == spot and w.word == "base" and usable(w) and w.shaders]
+        if not g: continue
+        keys = collections.Counter(k for w in g for k in w.shaders); med = statistics.median
+        lines = [(k, [med([w.shaders[k][i] for w in g if k in w.shaders]) for i in range(5)]) for k, n in keys.items() if n * 2 > len(g)]
+        print(f"\nview {spot}, by shader ({len(g)} parts; the times overlap, so they only show the order):")
+        print("  pass          part  shader               ms   draws    tris   k pixels  layers  how")
+        for (size, color, part, code, how), (ms, draws, tris, vs, ps) in sorted(lines, key=lambda x: -x[1][0])[:25]:
+            w, h = map(int, size.split("x"))
+            print(f"  {size:12}{part + 1:6}  {code}{ms:7.2f} {draws:7.0f} {tris:7.0f} {ps / 1000:10.1f} {ps / (w * h):7.2f}  {how}")
+
+
 def ab_table(run):
     """The options switched on and off in one run (AbTest.cs)."""
     parts = run["ab"]
@@ -548,7 +567,7 @@ def main():
                 continue
             warn = check(r)
             if any(w.word != "base" for w in r["ab"]): said |= ab_table(r)
-            if any(w.spot for w in r["ab"]): view_table(r); said = True
+            if any(w.spot for w in r["ab"]): view_table(r); shader_table(r); said = True
             if any(w.spot for w in r["ab"]):
                 said |= route_table(r, [o for o in old if any(w.spot for w in o["ab"])])
                 end = re.findall(r"\[peak-nx\] route: (.*)", "\n".join(r["lines"]))
