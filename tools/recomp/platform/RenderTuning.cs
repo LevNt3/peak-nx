@@ -49,7 +49,7 @@ namespace PeakNx
             if (scary != null) scary.SetActive(true);
             if (haze != null) haze.SetActive(true);
         }
-        static void OnSceneLoaded(Scene s, LoadSceneMode m) { SyncDecals(); StaticMotion(); }
+        static void OnSceneLoaded(Scene s, LoadSceneMode m) { SyncDecals(); StaticMotion(); if (Trial.NoFade) NoFade(); }
 
         // A material whose motion vector pass is switched on is drawn in that pass even when the object stands still. Unity's
         // editor therefore switches it off in all of its own materials ("regressing MV perf", MaterialPostprocessor.cs);
@@ -87,6 +87,25 @@ namespace PeakNx
                 foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
                     if (m.shader != null && m.GetShaderPassEnabled(MotionPass) == on && !before.Contains(m) && Leaf(m) == leaf) m.SetShaderPassEnabled(MotionPass, !on);
             };
+        }
+
+        // Most of PEAK's level of detail groups ask for an animated cross-fade, but the shaders on them (rocks, foliage, bark) have
+        // none, so nothing is seen of it. By the draw counts in the logs these objects are drawn one by one, not by the GPU Resident
+        // Drawer: at the foot of the island 931 of 1551 draws, which could be 42, and occlusion culling does not reach them. Not yet
+        // tried on the console.
+        // Prefabs as well, so that what is spawned later has it too. Returns how to go back; null if there are none.
+        internal static Action NoFade()
+        {
+            var groups = new List<(LODGroup g, LODFadeMode mode)>();
+            foreach (var g in Resources.FindObjectsOfTypeAll<LODGroup>())
+            {
+                if (g.fadeMode == LODFadeMode.None) continue;
+                groups.Add((g, g.fadeMode));
+                g.fadeMode = LODFadeMode.None;
+            }
+            if (groups.Count == 0) return null;
+            Debug.Log($"[peak-nx] {groups.Count} level of detail groups without cross-fade");
+            return () => { foreach (var (g, mode) in groups) if (g != null) g.fadeMode = mode; };
         }
 
         void Update()
@@ -214,14 +233,14 @@ namespace PeakNx
         }
     }
 
-    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr foliage=1 haze=1
+    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr foliage=1 haze=1 fade=0
     // Experiments that change the picture. Nothing here is on by default. (haze=1 only draws the empty haze again, to compare.)
     static class Trial
     {
         static float lod = 1, lodSet, small = -1;
         static int cascades, shadow;
         static bool occlusion, upscale;
-        internal static bool Haze;
+        internal static bool Haze, NoFade;
         internal static readonly HashSet<string> Used = new HashSet<string>();      // AbTest leaves these alone
         static UpscalingFilterSelection upscaler;
 
@@ -238,6 +257,7 @@ namespace PeakNx
                 else if (key == "occlusion") occlusion = n > 0;
                 else if (key == "foliage") RenderTuning.AllMotion = n > 0;
                 else if (key == "haze") Haze = n > 0;
+                else if (key == "fade" && v == "0") NoFade = true;
                 else if (key == "cascades" && n >= 1 && n <= 4) cascades = (int)n;
                 else if (key == "shadow" && n >= 512 && n <= 2048) shadow = (int)n;
                 else if (key == "small" && n >= 0 && n <= 5) small = n;

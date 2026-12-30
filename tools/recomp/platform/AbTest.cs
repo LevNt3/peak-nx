@@ -118,6 +118,7 @@ namespace PeakNx
                 case "haze" when n == 1: return Set(() => Trial.Haze, v => Trial.Haze = v, true);       // the empty haze, as in PEAK
                 case "still" when n == 1: return RenderTuning.Motion(false, true);                      // motion pass for still objects, as in PEAK
                 case "foliage" when n == 1: return RenderTuning.Motion(true, false);
+                case "fade" when n == 0: return RenderTuning.NoFade();
                 case "occlusion" when n == 0 || n == 1:
                     return Set(() => urp.gpuResidentDrawerEnableOcclusionCullingInCameras, v => urp.gpuResidentDrawerEnableOcclusionCullingInCameras = v, n > 0);
                 case "lod" when n >= 0.2f && n <= 2: return Set(() => QualitySettings.lodBias, v => QualitySettings.lodBias = v, QualitySettings.lodBias * n);

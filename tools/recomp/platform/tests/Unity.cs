@@ -22,6 +22,8 @@ namespace UnityEngine
         public static T FindAnyObjectByType<T>() where T : Object => All.OfType<T>().FirstOrDefault();
     }
     public enum FindObjectsSortMode { None }
+    public enum LODFadeMode { None, CrossFade, SpeedTree }
+    public class LODGroup : Object { public LODFadeMode fadeMode; }
     public class Component : Object
     {
         public Transform transform;

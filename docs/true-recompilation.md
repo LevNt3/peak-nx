@@ -55,8 +55,10 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `render_test = <words>` — picture trade-offs, all off by default: `lod=0.6` (level of detail), `occlusion=1`, `small=1`
   (tiny objects), `cascades=2`, `shadow=1024`, `upscaler=fsr`, `foliage=1` (foliage and ropes also skip the motion pass).
   `haze=1` changes nothing you can see: it draws the heat haze at strength 0 again, to compare.
+  `fade=0` takes the cross-fade off PEAK's level of detail groups, whose shaders do not show it anyway (see "What the offline scene
+  shows"; not yet in a build).
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
-  `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`.
+  `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=0`.
   A word whose name is also in `render_test`, or that is on already, is left out, with a line in the log.
 - `shader_swap = 1` — use the compute shaders in `switch/peak-nx/shaders/`, made by `tools/recomp/stp_mobile.py`.
 - `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).
@@ -205,6 +207,44 @@ has the pass off (`FindPasses`, `NodeHasMotion` in libunity), and the GPU Reside
 before the same frame is drawn, and regroups objects when a material changes. So shared materials, characters and carried
 items keep their real motion. PEAK's nine particle effects and few meshes set to "no motion" are transparent and never were in
 this pass. `tools/recomp/check_motion.py` repeats the check after a PEAK update.
+
+### What the offline scene shows (30 December 2026, no console run)
+
+The level's scene file, seen from the benchmark's own spot, was rebuilt on a PC and compared with the console logs. It agrees: 1,551
+draws predicted for the main pass at the mountain, 1,551-1,557 measured; 1.12 M solid triangles against 1.16-1.18 M; 65 % of the screen
+covered against 62 %. Everything below is one level, one spot.
+
+**Why occlusion culling saved so little.** 81 % of the triangles at the mountain are completely hidden (foliage counted as solid, so a
+little too high), yet with `occlusion=1` 694 k were still drawn directly. They fit one group: objects in level of detail groups with an
+animated cross-fade, 931 objects with 642 k triangles, against 944 direct draws with 694 k in the log. All the rest gives about 620 draws
+(606 indirect in the log). So these objects seem not to go through the GPU Resident Drawer: each is a draw of its own, and occlusion
+culling cannot reach them. Drawn together they would be 42 draws, 662 instead of 1,551 for the pass.
+This is a match of numbers; the place in the engine that decides it was not found.
+
+PEAK gains nothing from the fade: of about 41,600 uses of a material in those groups all but 120 (`URP/Lit`) have a shader without one.
+`render_test = fade=0` (or `ab = fade=0`) sets these groups to no fade. Off by default, not yet in a build, not tried on the console.
+To be measured: draws in the main pass (should fall to about 660), CPU time, and the same together with `occlusion=1`, which only then
+can hide the far rocks. The levels may switch a little differently: now both may be drawn for a moment, then it is one step.
+
+**Simplified far meshes** (prototype, nothing in the game changed). Unity 6 can keep coarser index lists inside a mesh ("Mesh LOD"); the
+engine in this port supports it and PEAK does not use it. Lists that use only existing vertices, so that UVs, normals and materials
+stay as they are, were made for 41-44 of the meshes that cost most, each accepted only up to the size on screen where a drawing of it still matches:
+
+| | checked offline |
+|---|---|
+| triangles at the mountain | 1,237 k -> 835 k (-32 %); other views -14 to -31 % |
+| without the meshes that also have colliders | -27 % |
+| only those a script may change at run time | -12 % |
+| pixels at 640x360 that change by more than 10 % | 0.04 % (turning the camera by 0.05 degrees: about 1 %) |
+| full detail after writing and reading the mesh back | identical |
+| size | +11 % for those meshes, about 425 KB in all |
+
+By the cost per vertex measured on the console that would be 6-7 ms of GPU time at the mountain: a projection. The drawing has flat
+shading and no textures. Open: whether a collider made from such a mesh picks up the coarse lists, whether the GPU Resident Drawer
+notices a mesh changed at run time, and how to ship it (the bundles are 14.5 GB). `fade=0` is much less work and comes first.
+
+**Transparent pass.** At sea it is mostly PEAK's water, cut into about 400 small tiles in view. At the mountain there are also 38 jellies of 2,584
+triangles each, about 5 pixels big. Why about 2.7 layers are drawn over the sea is not explained by the scene file.
 
 Still open: whether vertex work or triangle setup holds up the geometry (the second benchmark cannot tell) and the shadow map
 update rate. PEAK's other full-screen effects were checked for passes that do nothing; none is left. Writing the final picture
