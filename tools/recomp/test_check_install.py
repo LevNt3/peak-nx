@@ -97,6 +97,7 @@ class Config(unittest.TestCase):
         s = c.settings(c.config_for(self.OLD, 2)); self.assertNotIn("ab", s); self.assertEqual(s["profile"], "100")
         route = c.config_for(self.OLD, "route"); self.assertEqual(c.settings(route)["bench"], "island")
         self.assertNotIn("bench", c.settings(c.config_for(route, 1)), "back to playing: the benchmark is off again")
+        self.assertEqual(c.settings(c.config_for(route, "shaders")).get("ab"), None)
         self.assertNotIn("bench_limit", c.settings(c.config_for(route + "bench_limit = 60\n", 1)))
 
     def test_the_old_one_is_refused(self):

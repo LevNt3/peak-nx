@@ -269,6 +269,8 @@ measures every word in both views. Any button ends it. It covers the beach only:
   first; 10 s later the process ends itself. It cannot help when the Switch's own system hangs. Tested on the PC, not on a Switch.
 - Without `ab` it measures only the plain picture: 24 parts, about 4 minutes on the island. With `gpu_profile = 2` the log also has the
   vertices and pixels each pass shades. `compare_runs.py` prints every pass of both views with them, to tell geometry from pixels.
+- `gpu_profile = 3` (`--start shaders`) also splits every pass by shader on one frame in 32: `[shader]` lines with the time, draws,
+  triangles and pixels of each pixel shader, its SPIR-V hash and how it blends. For the question what covers the sea view.
 
 First run on the console (30 Dec, island6, stock clocks, Medium render scale, Level_144): it finished, 56 of 56 parts count.
 Mountain 82.6 ms a frame (12.1 fps; GPU about 71 ms), sea 42.2 ms (23.7 fps; GPU about 33 ms). What each word costs, view by view:

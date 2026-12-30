@@ -89,7 +89,7 @@ static VkShaderModule trimmed(VkDevice d, VkShaderModule m) {
   const size_t n = spirv_drop_colour(w, size / 4);
   if (n) {
     const VkShaderModuleCreateInfo c = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, n * 4, w };
-    if (vkCreateShaderModule(d, &c, NULL, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
+    if (NEXT(vkCreateShaderModule)(d, &c, NULL, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
   }
   free(w);
   return out;
@@ -127,7 +127,7 @@ static uint32_t *swapped(const VkShaderModuleCreateInfo *c, size_t *size) {
 static VkResult VKAPI_CALL t_CreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *c, const VkAllocationCallbacks *a, VkShaderModule *o) {
   VkShaderModuleCreateInfo other = *c; uint32_t *w = bp_shader_swap ? swapped(c, &other.codeSize) : NULL;
   if (w) { other.pCode = w; c = &other; }
-  const VkResult r = vkCreateShaderModule(d, c, a, o);
+  const VkResult r = NEXT(vkCreateShaderModule)(d, c, a, o);
   if (!r && !g_code_at && bp_trim_shaders) find_code(*o, c);
   if (!r && bp_early_z) set_put(&g_depth_fs, (uint64_t)*o, (uint32_t)vk_spirv_writes_depth(c->pCode, c->codeSize / 4));
   free(w);

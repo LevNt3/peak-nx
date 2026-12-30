@@ -7,7 +7,7 @@
 #include <string.h>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
-static uint64_t clock_ns, times[64][512];
+static uint64_t clock_ns, times[64][2048];
 static uint64_t slot(VkQueryPool p) { return (uint64_t)p; }
 #define FN(name) static void name
 static VkResult vkCreateRenderPass(VkDevice d, const VkRenderPassCreateInfo *c, const void *a, VkRenderPass *o) { static uint64_t n = 0x1000; *o = (VkRenderPass)(n += 64); return 0; }
@@ -39,7 +39,9 @@ static VkResult vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFe
 static VkResult vkWaitForFences(VkDevice d, uint32_t n, const VkFence *f, VkBool32 a, uint64_t t) { return 0; }
 static VkResult vkDeviceWaitIdle(VkDevice d) { return 0; }
 static VkResult vkQueueWaitIdle(VkQueue q) { return 0; }
-static VkResult vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *i, const void *a, VkPipeline *o) { return 0; }
+static VkResult vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *i, const void *a, VkPipeline *o) { static uint64_t h = 0x9000; for (uint32_t k = 0; k < n; k++) o[k] = (VkPipeline)(h += 64); return 0; }
+static VkResult vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *c, const void *a, VkShaderModule *o) { static uint64_t h = 0x5000; *o = (VkShaderModule)(h += 64); return 0; }
+FN(vkCmdBindPipeline)(VkCommandBuffer c, VkPipelineBindPoint b, VkPipeline p) { }
 static VkResult vkCreateComputePipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *i, const void *a, VkPipeline *o) { return 0; }
 static PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice d, const char *n) { return NULL; }
 static char log_[1 << 16]; static size_t at_;
@@ -49,17 +51,28 @@ int debugPrintf(char *f, ...) { va_list v; va_start(v, f); at_ += (size_t)vsnpri
 static int bad;
 static void want(const char *what) { if (!strstr(log_, what)) { printf("MISSING: %s\n", what); bad = 1; } }
 int main(int argc, char **argv) {
-  for (int level = 1; level <= 2; level++) {
+  for (int level = 1; level <= 3; level++) {
     bp_gpu_profile = level; at_ = 0; log_[0] = 0; memset(g_f, 0, sizeof g_f); g_now = 0;
     gpu_device(NULL, (VkDevice)(uintptr_t)64);
     const VkAttachmentDescription a[2] = { { .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32, .samples = 1 }, { .format = VK_FORMAT_D32_SFLOAT, .samples = 1 } };
     const VkRenderPassCreateInfo ci = { .attachmentCount = 2, .pAttachments = a }, di = { .attachmentCount = 1, .pAttachments = a + 1 };
     VkRenderPass scene, shadow; p_CreateRenderPass(NULL, &ci, NULL, &scene); p_CreateRenderPass(NULL, &di, NULL, &shadow);
     const VkRenderPassBeginInfo s = { .renderPass = shadow, .renderArea = { { 0, 0 }, { 1536, 1536 } } }, m = { .renderPass = scene, .renderArea = { { 0, 0 }, { 640, 360 } } };
+    VkPipeline water = 0, rock = 0;
+    if (level == 3) {
+      const uint32_t code[2][3] = { { 1, 2, 3 }, { 1, 2, 4 } }; VkShaderModule mod[2];
+      for (int i = 0; i < 2; i++) p_Module(NULL, &(VkShaderModuleCreateInfo){ .codeSize = 12, .pCode = code[i] }, NULL, &mod[i]);
+      const VkPipelineShaderStageCreateInfo st[2] = { { .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = mod[0] }, { .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = mod[1] } };
+      const VkPipelineColorBlendAttachmentState at = { .blendEnable = 1, .srcColorBlendFactor = 6, .dstColorBlendFactor = 7 };
+      const VkPipelineColorBlendStateCreateInfo bl = { .attachmentCount = 1, .pAttachments = &at }; const VkPipelineDepthStencilStateCreateInfo ds = { .depthTestEnable = 1, .depthCompareOp = 6 };
+      const VkGraphicsPipelineCreateInfo gp[2] = { { .stageCount = 1, .pStages = &st[0], .pColorBlendState = &bl, .pDepthStencilState = &ds }, { .stageCount = 1, .pStages = &st[1] } };
+      VkPipeline two[2]; p_Pipelines(NULL, 0, 2, gp, NULL, two); water = two[0]; rock = two[1];
+      p_BindPipeline(NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, rock);
+    }
     for (int f = 0; f < 300 + FRAMES; f++) {
       p_Begin(NULL, &s, 0); for (int i = 0; i < 4; i++) p_DrawIndexed(NULL, 3000, 2, 0, 0, 0); p_End(NULL);                /* 4 draws, 8 k triangles */
-      p_Begin(NULL, &m, 0); p_Draw(NULL, 6000, 1, 0, 0); for (int i = 0; i < 7; i++) p_DrawIndexedIndirect(NULL, 0, 0, 1, 20);
-      p_Next(NULL, 0); p_DrawIndexed(NULL, 9000, 1, 0, 0, 0); p_DrawIndirect(NULL, 0, 0, 1, 16); p_End(NULL);
+      p_Begin(NULL, &m, 0); if (rock) p_BindPipeline(NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, rock); p_Draw(NULL, 6000, 1, 0, 0); for (int i = 0; i < 7; i++) p_DrawIndexedIndirect(NULL, 0, 0, 1, 20);
+      p_Next(NULL, 0); if (water) p_BindPipeline(NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, water); p_DrawIndexed(NULL, 9000, 1, 0, 0, 0); if (water) p_BindPipeline(NULL, VK_PIPELINE_BIND_POINT_COMPUTE, rock); p_DrawIndirect(NULL, 0, 0, 1, 16); p_End(NULL);
       p_Dispatch(NULL, 160, 90, 1);
       p_Draw(NULL, 3000, 1, 0, 0);                                                                                  /* outside of any pass: only in the total */
       gpu_frame();
@@ -72,7 +85,12 @@ int main(int argc, char **argv) {
     want("color 122 x1 depth 126 samples 1: 1.0 passes, 8 draws, 2 k triangles, 7 indirect");
     want("2 draws, 3 k triangles, subpass 1, 1 indirect");
     want("COMPUTE: 1.0 passes, 0 draws, 0 k triangles\n");
-    if (level == 2) want("7 indirect, shaded 7 k vertices, 3 k pixels; 5 k triangles on screen of 9 k drawn\n");
+    if (level == 3) {                                                                                               /* the passes add up as on level 2, and every shader is named */
+      want("subpass 1: "); want("blend 1 6>7, depth write 0 test 6, cull 0: 2.0 draws, 3000 triangles, 7000 vertices, 3000 pixels\n");
+      want("3 words, blend 0 0>0, depth write 0 test 0, cull 0: 8.0 draws, 2000 triangles"); want("4.0 draws, 8000 triangles");
+      if (g_splits || strstr(log_, "COMPUTE,")) bad = 1;
+    } else if (strstr(log_, "[shader]")) { printf("by shader without being asked\n"); bad = 1; }
+    if (level >= 2) want("7 indirect, shaded 7 k vertices, 3 k pixels; 5 k triangles on screen of 9 k drawn\n");
     else if (strstr(log_, "shaded")) { printf("counters without being asked for\n"); bad = 1; }
     if (bad || argc > 1) fputs(log_, stdout);
     t_pass.f = NULL;
