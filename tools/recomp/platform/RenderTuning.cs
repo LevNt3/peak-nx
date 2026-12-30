@@ -49,7 +49,7 @@ namespace PeakNx
             if (scary != null) scary.SetActive(true);
             if (haze != null) haze.SetActive(true);
         }
-        static void OnSceneLoaded(Scene s, LoadSceneMode m) { SyncDecals(); StaticMotion(); if (Trial.NoFade) NoFade(); }
+        static void OnSceneLoaded(Scene s, LoadSceneMode m) { SyncDecals(); StaticMotion(); if (Trial.NoFade) NoFade(); if (Trial.NoLowWater) NoLowWater(); }
 
         // A material whose motion vector pass is switched on is drawn in that pass even when the object stands still. Unity's
         // editor therefore switches it off in all of its own materials ("regressing MV perf", MaterialPostprocessor.cs);
@@ -108,6 +108,18 @@ namespace PeakNx
             if (groups.Count == 0) return null;
             Debug.Log($"[peak-nx] {groups.Count} level of detail groups without animated cross-fade");
             return () => { foreach (var (g, mode) in groups) if (g != null) { g.fadeMode = mode; g.animateCrossFading = true; } };
+        }
+
+        // The sea is drawn twice: 1600 pieces at height 0, and under them, at -1 m, the single plane "Collision", which has the
+        // same see-through material and covers as many pixels. This leaves out the picture of the lower one, not its collider.
+        internal static Action NoLowWater()
+        {
+            var plane = GameObject.Find("Misc/Water/Collision");
+            var water = plane != null ? plane.GetComponent<MeshRenderer>() : null;
+            if (water == null || !water.enabled || water.sharedMaterial == null || water.sharedMaterial.shader.name != "GD/Water-GD") return null;
+            water.enabled = false;
+            Debug.Log("[peak-nx] the lower water plane is not drawn");
+            return () => { if (water != null) water.enabled = true; };
         }
 
         void Update()
@@ -235,14 +247,14 @@ namespace PeakNx
         }
     }
 
-    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr foliage=1 haze=1 fade=0
+    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr foliage=1 haze=1 fade=0 lowwater=0
     // Experiments that change the picture. Nothing here is on by default. (haze=1 only draws the empty haze again, to compare.)
     static class Trial
     {
         static float lod = 1, lodSet, small = -1;
         static int cascades, shadow;
         static bool occlusion, upscale;
-        internal static bool Haze, NoFade;
+        internal static bool Haze, NoFade, NoLowWater;
         internal static readonly HashSet<string> Used = new HashSet<string>();      // AbTest leaves these alone
         static UpscalingFilterSelection upscaler;
 
@@ -260,6 +272,7 @@ namespace PeakNx
                 else if (key == "foliage") RenderTuning.AllMotion = n > 0;
                 else if (key == "haze") Haze = n > 0;
                 else if (key == "fade" && v == "0") NoFade = true;
+                else if (key == "lowwater" && v == "0") NoLowWater = true;
                 else if (key == "cascades" && n >= 1 && n <= 4) cascades = (int)n;
                 else if (key == "shadow" && n >= 512 && n <= 2048) shadow = (int)n;
                 else if (key == "small" && n >= 0 && n <= 5) small = n;

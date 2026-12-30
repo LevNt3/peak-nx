@@ -54,6 +54,7 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `early_z = 0`, `trim_shaders = 0` — turn off two savings that are on by default, to compare (see "Island pass").
 - `render_test = <words>` — picture trade-offs, all off by default: `lod=0.6` (level of detail), `occlusion=1`, `small=1`
   (tiny objects), `cascades=2`, `shadow=1024`, `upscaler=fsr`, `foliage=1` (foliage and ropes also skip the motion pass).
+  `lowwater=0` leaves out the second water plane under the sea.
   `haze=1` changes nothing you can see: it draws the heat haze at strength 0 again, to compare.
   `fade=0` takes the cross-fade off PEAK's level of detail groups, whose shaders do not show it anyway (see "What the offline scene
   shows"; not yet in a build).
@@ -293,6 +294,11 @@ the counters cost under 1 ms. The slowest frame after loading was 176 ms, then 1
 | Depth prepass | 10.6 | 1.44 M | 2.19 M | geometry, about 9.8 ms |
 | Shadow map | 12.5 | 0.23 M | 10.1 M (each pixel 4.3 times) | probably pixels: geometry explains about 1.6 ms |
 | Transparent | 9.1 | 0.09 M | 0.95 M (each pixel 4.1 times) | pixels: about 10 ns each in both views |
+
+The sea view shades 0.57 to 0.69 M transparent pixels, but water covers only half the screen (0.115 M). One reason is in PEAK's scene: under
+the 1600 visible water pieces (`Misc/WaterMesh`, height 0) lies one more plane with the same see-through material (`Misc/Water/Collision`,
+-1 m), and it is drawn too. `lowwater=0` (in `render_test` or `ab`, off by default, in builds after island7) leaves out its picture. The water may look slightly
+lighter or clearer without it; neither that nor the time was looked at on a Switch. That still leaves two thirds, for `gpu_profile = 3`.
 
 1.1 million triangles land on 230,400 pixels, almost five each. The split solves time = a x vertices + b x pixels from the two views; the prepass
 and the lit pass give the same a on their own (6.8 and 6.7 ns), which speaks for it. It cannot tell vertex work from triangle setup, and

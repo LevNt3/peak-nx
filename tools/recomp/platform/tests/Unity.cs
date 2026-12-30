@@ -53,10 +53,16 @@ namespace UnityEngine
             foreach (var b in all) b.Send("LateUpdate");
         }
     }
-    public class GameObject : Object { public GameObject(string n) { } public T AddComponent<T>() where T : new() => new T(); }
+    public class GameObject : Object
+    {
+        public static readonly Dictionary<string, GameObject> Paths = new Dictionary<string, GameObject>(); public object Part;
+        public GameObject(string n) { } public T AddComponent<T>() where T : new() => new T();
+        public static GameObject Find(string path) => Paths.TryGetValue(path, out var g) ? g : null; public T GetComponent<T>() where T : class => Part as T;
+    }
     public class Transform : Component { public Transform() { } public Vector3 position; public Quaternion rotation; }
     public class Camera : Component { public static Camera main; public object targetTexture; public bool enabled; }
-    public class Renderer : Component { public Bounds bounds; }
+    public class Renderer : Component { public Bounds bounds; public bool enabled = true; public Material sharedMaterial; }
+    public class MeshRenderer : Renderer { }
     public struct Bounds { public float SqrDistance(Vector3 p) => 0; }
     public struct Plane { }
     public static class GeometryUtility { public static void CalculateFrustumPlanes(Camera c, Plane[] p) { } public static bool TestPlanesAABB(Plane[] p, Bounds b) => true; }

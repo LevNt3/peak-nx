@@ -20,6 +20,7 @@ static class Tests
     static RenderTuning tuning; static AbTest ab;
     static Material rock, urpLit, leaf, deadLeaf;
     static LODGroup faded, plain;
+    static MeshRenderer sea;
     static int failed;
 
     static void Check(bool ok, string what) { if (!ok) { failed++; Console.WriteLine("  FAILED: " + what); } }
@@ -44,11 +45,12 @@ static class Tests
         if (tuning != null) tuning.Send("OnDisable");
         UnityEngine.Object.All.Clear(); Debug.Lines.Clear();
         foreach (var t in new[] { typeof(Trial), typeof(RenderTuning), typeof(AbTest) }) System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(t.TypeHandle);
-        foreach (var (k, v) in new (string, object)[] { ("lod", 1f), ("lodSet", 0f), ("small", -1f), ("cascades", 0), ("shadow", 0), ("occlusion", false), ("Haze", false), ("NoFade", false) })
+        foreach (var (k, v) in new (string, object)[] { ("lod", 1f), ("lodSet", 0f), ("small", -1f), ("cascades", 0), ("shadow", 0), ("occlusion", false), ("Haze", false), ("NoFade", false), ("NoLowWater", false) })
             typeof(Trial).GetField(k, (System.Reflection.BindingFlags)0x38).SetValue(null, v);
         Trial.Used.Clear(); RenderTuning.AllMotion = false; QualitySettings.lodBias = 0.85f; Haze(0);
         GraphicsSettings.currentRenderPipeline = urp = Pipeline();
         rock = new Material("rock"); urpLit = new Material("lit", false); leaf = new Material("GD/FoliageGD"); deadLeaf = new Material("GD/FoliageGD", false);
+        sea = new MeshRenderer { sharedMaterial = new Material("GD/Water-GD") }; GameObject.Paths["Misc/Water/Collision"] = new GameObject("") { Part = sea };
         faded = Fading(); plain = new LODGroup { fadeMode = LODFadeMode.CrossFade };
         Environment.SetEnvironmentVariable("PEAKNX_RENDER", renderTest); Environment.SetEnvironmentVariable("PEAKNX_AB", words);
         Trial.Read();
@@ -60,9 +62,9 @@ static class Tests
     }
 
     static string State() => string.Join(" ", Trial.Haze, haze.isActive, urp.gpuResidentDrawerEnableOcclusionCullingInCameras, QualitySettings.lodBias, urp.smallMeshScreenPercentage,
-        urp.shadowCascadeCount, urp.mainLightShadowmapResolution, rock.GetShaderPassEnabled(""), urpLit.GetShaderPassEnabled(""), leaf.GetShaderPassEnabled(""), deadLeaf.GetShaderPassEnabled(""), faded.fadeMode, faded.animateCrossFading, plain.fadeMode, plain.animateCrossFading);
+        urp.shadowCascadeCount, urp.mainLightShadowmapResolution, rock.GetShaderPassEnabled(""), urpLit.GetShaderPassEnabled(""), leaf.GetShaderPassEnabled(""), deadLeaf.GetShaderPassEnabled(""), faded.fadeMode, faded.animateCrossFading, plain.fadeMode, plain.animateCrossFading, sea.enabled);
 
-    static readonly string[] Words = { "haze=1", "still=1", "foliage=1", "occlusion=1", "lod=0.6", "small=1", "cascades=1", "shadow=1024", "fade=0", "fade=0+occlusion=1" };
+    static readonly string[] Words = { "haze=1", "still=1", "foliage=1", "occlusion=1", "lod=0.6", "small=1", "cascades=1", "shadow=1024", "fade=0", "fade=0+occlusion=1", "lowwater=0" };
 
     static void HazeFollowsTheWeather()
     {
@@ -143,6 +145,15 @@ static class Tests
             Check(Debug.Lines.Any(l => l.Contains($"left out \"{word}\"")) && Until("still=1"), word + " is left out, the next word runs");
         }
         Fresh("haze still=x lod=9 nonsense=1 =1"); Frames(3000); Check(AbTest.Now == "" && Mark != "" && Debug.Lines.Count(l => l.Contains("left out")) == 5, "only bad words: it stops");
+    }
+
+    static void LowWater()
+    {
+        Fresh(); Check(sea.enabled, "drawn twice, as in PEAK");
+        Fresh(null, "lowwater=0"); Check(!sea.enabled, "left out for a level");
+        Fresh("lowwater=0"); Check(Until("lowwater=0") && !sea.enabled, "A/B: off"); Check(Until("base") && sea.enabled, "and on again");
+        Fresh("lowwater=0 still=1"); sea.sharedMaterial = new Material("rock"); Check(Until("still=1") && sea.enabled, "another thing of that name stays");
+        Fresh("lowwater=0 still=1"); GameObject.Paths.Clear(); Check(Until("still=1") && Debug.Lines.Any(l => l.Contains("left out \"lowwater=0\"")), "a level without it");
     }
 
     static void Together()
@@ -251,7 +262,7 @@ static class Tests
 
     static int Main()
     {
-        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, Together, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, RouteCutShort, RouteThatNeverStarts })
+        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, LowWater, Together, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, RouteCutShort, RouteThatNeverStarts })
         {
             Console.WriteLine(test.Method.Name);
             try { test(); } catch (Exception e) { failed++; Console.WriteLine("  FAILED: " + e); }
