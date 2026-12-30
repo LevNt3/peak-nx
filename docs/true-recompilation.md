@@ -60,6 +60,8 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
   A word whose name is also in `render_test`, or that is on already, is left out, with a line in the log.
 - `shader_swap = 1` — use the compute shaders in `switch/peak-nx/shaders/`, made by `tools/recomp/stp_mobile.py`.
 - `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).
+- `bench = island` — the game measures the island by itself and closes, about 10 minutes (see "Island pass"). It saves nothing. Take
+  the line out again to play.
 
 ## Changes to the game
 
@@ -210,7 +212,18 @@ straight to the screen after STP could save about 0.7 ms at stock clocks, but me
 
 Measuring costs little: `gpu_profile = 1` takes about 0.5 % of the render thread, which is idle more than half of the time.
 
-Test plan, with `fps = 1` and `gpu_profile = 1`:
+**Without anybody playing** (builds after island5): `bench = island` with `ab = haze=1 still=1 occlusion=1`, `fps = 1`,
+`gpu_profile = 1`. Start PEAK and put the console down. It starts an offline run on Level_144, the level of all earlier console
+measurements, looks from the beach at the mountain and out to sea in turn, four times each, with camera and sun standing still, and
+measures every word in both views. Any button ends it. It covers the beach only: no climbing, no other biome, no moving camera.
+
+- Nothing is saved: the loader refuses to write, move or delete the quicksave, progress and settings (`no_saves.h`), so it also
+  holds after a crash or HOME. It goes on only while the game is offline and alone.
+- `compare_runs.py <folder>` prints a table per word and view. For two builds, one run each: `compare_runs.py <new> --base <old>`
+  compares the views. It refuses another level, clock, position or other graphics settings.
+- `check_install.py ... --config pulled.txt --start route --out new.txt` makes the `config.txt`.
+
+Test plan by hand, with `fps = 1` and `gpu_profile = 1`:
 
 1. One start with `ab = haze=1 still=1 occlusion=1`. Stand still for 90 seconds facing the mountain, again at two other spots and
    once looking away. Each part takes about 8 seconds at 18 fps; the fps counter shows which one is on. `haze` and `still`

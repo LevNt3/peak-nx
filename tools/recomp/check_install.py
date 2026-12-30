@@ -6,6 +6,7 @@
   check_install.py ... --card card.json                                 may this card be updated? If so, the steps
   check_install.py ... --card card.json --rollback                      the steps back, from whatever state the card is in
   check_install.py ... --config pulled.txt --start 1 --out new.txt      the card's own config.txt with the test's lines
+                                           --start route                for candidates after island5: the game measures by itself
 
 Works on local files only: it never talks to a Switch.
 
@@ -31,8 +32,10 @@ LIB, CODE, NRO, CONFIG, BASE = (ROOT + n for n in ("lib/libil2cpp.so", "lib/code
 BASE_SIZE = 1867571902      # on the card since 26 December; its two lists of scripts are those of every code.apk since then
 KEEP_FREE = 200 << 20       # besides the uploads: logs and caches
 ASIDE, CONFIG_BACKUP = ".replaced", ".pre-island"
-TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"}, 2: {"fps": "1", "gpu_profile": "1", "profile": "100"}}
+TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"}, 2: {"fps": "1", "gpu_profile": "1", "profile": "100"},
+        "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "haze=1 still=1 occlusion=1"}}      # plays by itself: IslandRoute.cs
 DEFAULTS = "ab profile render_test shader_swap bench skip_draws early_z trim_shaders keep_zcull fps gpu_profile".split()    # absent: as shipped
+ROUTE = b"bench = island: the game plays by itself"       # in the loaders that know it (bp_config.c)
 _sums = {}
 
 
@@ -249,7 +252,7 @@ def say(steps):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path); ap.add_argument("--ask", action="store_true"); ap.add_argument("--card", type=Path); ap.add_argument("--rollback", action="store_true")
-    ap.add_argument("--config", type=Path); ap.add_argument("--start", type=int, choices=TEST, default=1); ap.add_argument("--out", type=Path)
+    ap.add_argument("--config", type=Path); ap.add_argument("--start", type=lambda x: int(x) if x.isdigit() else x, choices=TEST, default=1, help="1: ab while a person plays; 2: without ab; route: bench = island"); ap.add_argument("--out", type=Path)
     ap.add_argument("--config-backup", default=CONFIG_BACKUP, metavar="SUFFIX", help="if config.txt.pre-island is taken (default: %(default)s)")
     a = ap.parse_args()
     if not re.fullmatch(r"\.[\w-]+", a.config_backup) or a.config_backup in (".new", ".old", ASIDE): ap.error("--config-backup: a suffix like .pre-island2")
@@ -258,6 +261,7 @@ def main():
     stop = lambda what, bad: (print(f"STOP: {what}"), [print("  -", b) for b in bad], sys.exit(1))
     if a.ask: return print(json.dumps(questions(items), indent=1))
     if a.config:
+        if a.start == "route" and ROUTE not in (a.folder / NRO[1:]).read_bytes(): stop("config.txt", ["this loader does not know bench = island: PEAK would run the old benchmark, and save"])
         text = config_for(a.config.read_text(), a.start); bad = check_config(text, a.start)
         if bad: stop("config.txt", bad)
         if a.out:

@@ -85,7 +85,9 @@ class Config(unittest.TestCase):
         for n in c.TEST:
             new = c.config_for(self.OLD, n); self.assertEqual(c.check_config(new, n), []); s = c.settings(new)
             self.assertEqual((s["resolution"], s["buttons"]), ("720", "position")); self.assertIn("# PEAK for Switch", new); self.assertEqual(c.config_for(new, n), new)
-        self.assertNotIn("ab", s); self.assertEqual(s["profile"], "100")
+        s = c.settings(c.config_for(self.OLD, 2)); self.assertNotIn("ab", s); self.assertEqual(s["profile"], "100")
+        route = c.config_for(self.OLD, "route"); self.assertEqual(c.settings(route)["bench"], "island")
+        self.assertNotIn("bench", c.settings(c.config_for(route, 1)), "back to playing: the benchmark is off again")
 
     def test_the_old_one_is_refused(self):
         bad = "\n".join(c.check_config(self.OLD, 1))
@@ -154,6 +156,7 @@ class Package(unittest.TestCase):
         code, out = call(FIVE, "--card", f, "--rollback"); self.assertEqual(code, 0); self.assertIn(f"1. rename {c.LIB}.pre-island  ->  {c.LIB}", out); self.assertNotIn(" 2.", out)
         code, out = call(FIVE, "--ask"); f.write_text(out); self.assertEqual(call(FIVE, "--card", f)[0], 1); self.assertEqual(call(FIVE, "--card", f, "--rollback")[0], 1)
         g = self.d / "config.txt"; g.write_text(Config.OLD); self.assertEqual(call(FIVE, "--config", g, "--out", self.d / "n")[0], 0); self.assertEqual(c.check_config((self.d / "n").read_text(), 1), [])
+        code, out = call(FIVE, "--config", g, "--start", "route"); self.assertEqual(code, 1); self.assertIn("does not know bench = island", out)
         k = card(items); k["files"][c.CONFIG + ".pre-island"] = H(8); f.write_text(json.dumps(k))      # an earlier backup stays
         code, out = call(FIVE, "--card", f); self.assertEqual(code, 1); self.assertIn("config.txt.pre-island: the name is taken", out)
         k["files"] |= {c.CONFIG + ".pre-island2": None}; f.write_text(json.dumps(k))

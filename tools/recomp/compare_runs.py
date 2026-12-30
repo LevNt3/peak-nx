@@ -23,6 +23,8 @@ shadow map's work moves by up to 40 % while standing still, so where it differs 
 With gpu_profile = 2 in both runs it also shows what was really shaded.
 A run with ab = <words> in config.txt (platform/AbTest.cs) needs no other run: the game switches each option on and off while
 you stand still, and every part with it is compared with the parts without it right before and after.
+With bench = island (platform/IslandRoute.cs) the game does that alone, at two fixed views. Two such runs of different builds
+are compared view by view: compare_runs.py <new folder> --base <old folder>.
 --hitches also reads prof.bin (prof.py's needs apply: libil2cpp.sym.so and peak-nx-recomp.elf of that build in the
 folder; a minute per folder).
 The console appends to debug.log, so a new log starts with the old runs: they are recognised and left out.
@@ -45,7 +47,7 @@ ROW = re.compile(r"\[gpu\]\s+([\d.]+) ms\s+(\d+) x (\d+)\s+color (\d+) x(\d+) de
                  r"([\d.]+) passes, (\d+) draws, (\d+) k triangles(.*)")
 PASSES = ["depth prepass + main", "shadow map", "motion vectors", "transparent", "upscaler 160x90", "upscaler 80x45",
           "720p effects", "interface", "other compute", "everything else"]
-AB = re.compile(r"\[bench\] == ab (\S+): ([\d.]+) ms a frame, moved ([\d.]+) m ([\d.]+) deg, at (\S+) (\S+) (\S+) facing (\S+) (\S+)")
+AB = re.compile(r"\[bench\] == ab (\S+): ([\d.]+) ms a frame, moved ([\d.]+) m ([\d.]+) deg, at (\S+) (\S+) (\S+) facing ([^\s,]+) ([^\s,]+)(?:, view (\S+))?")
 SHADED = re.compile(r"shaded (\d+) k vertices, (\d+) k pixels; (\d+) k triangles on screen(?: of (\d+) k drawn)?")
 COUNTS = ["k vertices shaded", "k pixels shaded", "k triangles on screen", "k triangles drawn"]        # drawn: from 29 Dec loaders on
 
@@ -113,7 +115,7 @@ def runs(text, name):
     for i, part in enumerate(parts):
         lines = part.split("\n")
         if i:
-            run = dict(name=f"{name}, start {i}", id=f"{name}.{i}", lines=lines, windows=[], first=first, bench=bool(re.search(r"\[bench\] == (?!ab )", part)), heap=[], ab=[])
+            run = dict(name=f"{name}, start {i}", id=f"{name}.{i}", lines=lines, windows=[], first=first, bench=bool(re.search(r"\[bench\] == (?!ab )", part)), heap=[], ab=[], route=(re.findall(r"\[PLAY\] route: Level_\d+, (.*)", part) or [""])[-1])
             where, w, gpu = "menu", None, False
             for j, l in enumerate(lines):
                 if m := re.search(r"Loading Level: (Level_\d+)", l): where = m[1]
@@ -122,7 +124,7 @@ def runs(text, name):
                     w = Window(float(m[1]), int(m[2]), where, first + j); run["windows"].append(w)
                 elif m := AB.match(l):
                     w = Window(1000 / max(float(m[2]), 0.01), 0, where, first + j); run["ab"].append(w)
-                    w.word, w.moved, w.at = m[1], (float(m[3]), float(m[4])), [float(m[i]) for i in range(5, 10)]
+                    w.word, w.moved, w.at = m[1], (float(m[3]), float(m[4])), [float(m[i]) for i in range(5, 10)]; w.spot = m[10] or ""
                 elif m := re.match(r"\[gpu\] a frame: ([\d.]+) ms from first pass to last, ([\d.]+) ms inside", l):
                     if w and w.gpu is None:
                         w.gpu, w.inside = float(m[1]), float(m[2]); gpu = True
@@ -283,6 +285,39 @@ def same_spot(pairs, known):
     return bool(ok)
 
 
+def high(xs):                                              # 9 of 10 are below
+    xs = sorted(xs); return xs[int(0.9 * (len(xs) - 1) + 0.5)]
+
+
+def usable(w): return bool(w.gpu and w.ref2 and w.moved[0] < 0.3 and w.moved[1] < 3)
+
+
+def route_table(new, old):
+    """bench = island (IslandRoute.cs) in two builds: the same views on the same level, without any option."""
+    parts = lambda r: [w for w in r["ab"] if w.spot and w.word == "base" and usable(w)]
+    said = False
+    for r in old:
+        for spot in sorted({w.spot for w in parts(new)} & {w.spot for w in parts(r)}, reverse=True):
+            a, b = [w for w in parts(r) if w.spot == spot], [w for w in parts(new) if w.spot == spot]
+            print(f"\nview {spot}: {r['name']} (before, {len(a)} parts) against {new['name']} (now, {len(b)} parts)")
+            why = None
+            if {w.where for w in a} != {w.where for w in b}: why = "another level"
+            elif len({clock(w) for w in a + b}) > 1 or not near(a[0].ref2, b[0].ref2, SAME_CLOCK): why = "another clock"
+            elif {w.stats for w in a} != {w.stats for w in b}: why = "gpu_profile = 2 in only one of them"
+            elif any(max(abs(x - y) for x, y in zip(a[0].at[:3], w.at[:3])) > 2 for w in a + b): why = "the camera stood more than 2 m away"
+            elif r["test"] != new["test"]: why = f"render_test differs ({', '.join(r['test']) or 'none'}; {', '.join(new['test']) or 'none'})"
+            elif r["route"] != new["route"]: why = f"other settings ({r['route']}; {new['route']})"
+            elif min(len(a), len(b)) < 3: why = "fewer than 3 parts in one of them"
+            if why: print(f"  not compared: {why}"); continue
+            spread = {}
+            for k, f in VALUES.items():
+                if any(f(w) is None for w in a + b): spread[k] = None; continue
+                spread[k] = max(high([abs(f(w) - statistics.median(map(f, g))) for w in g]) for g in (a, b))
+            rows([(w, a) for w in b], spread); said = True
+            print("  noise: how far the parts of one run lie apart. Two starts can differ by more: repeat a surprise.")
+    return said
+
+
 def ab_table(run):
     """The options switched on and off in one run (AbTest.cs)."""
     parts = run["ab"]
@@ -290,7 +325,7 @@ def ab_table(run):
     def same(a, b):                                        # the same picture but for the option
         return (a.where == b.where and near(a.ref2, b.ref2, SAME_CLOCK) and max(abs(x - y) for x, y in zip(a.at[:3], b.at[:3])) < 0.5
                 and turned(a.at[3], b.at[3]) < 3 and turned(a.at[4], b.at[4]) < 3)
-    good = [bool(w.gpu and w.ref2 and w.moved[0] < 0.3 and w.moved[1] < 3) for w in parts]
+    good = [usable(w) for w in parts]
     print(f"\nswitched on and off while standing still: {len(parts)} parts of 100 frames, {sum(good)} usable" +
           (f", {len(parts) - sum(good)} left out (the view moved, or no GPU times)" if not all(good) else ""))
     ok, drift = collections.defaultdict(list), collections.defaultdict(list)
@@ -298,14 +333,14 @@ def ab_table(run):
         if not good[i]: continue
         step = 2 if w.word == "base" else 1                # a part without it against the ones before and after says how much moves by itself
         around = [parts[j] for j in (i - step, i + step) if 0 <= j < len(parts) and good[j] and parts[j].word == "base" and same(w, parts[j])]
-        if w.word != "base" and around: ok[clock(w), w.word].append((w, around))
+        if w.word != "base" and around: ok[clock(w), w.word, w.spot].append((w, around))
         if w.word == "base" and len(around) == 2:
             for k, f in VALUES.items():
-                if all(f(x) is not None for x in (w, *around)): drift[clock(w), k].append(abs(f(w) - statistics.mean(map(f, around))))
-    for (c, word), g in ok.items():
+                if all(f(x) is not None for x in (w, *around)): drift[clock(w), w.spot, k].append(abs(f(w) - statistics.mean(map(f, around))))
+    for (c, word, spot), g in ok.items():
         spots = {tuple(round(x) for x in w.at[:3]) for w, _ in g}
-        print(f"\n{c}, {word}: {len(g)} times, about {len(spots)} spots; before = without it, now = with it, noise = the same without any switch")
-        rows(g, {k: sorted(drift[c, k])[int(0.9 * (len(drift[c, k]) - 1) + 0.5)] if len(drift[c, k]) >= 4 else None for k in VALUES})
+        print(f"\n{c}, {word}: {len(g)} times, {f'view {spot}' if spot else f'about {len(spots)} spots'}; before = without it, now = with it, noise = the same without any switch")
+        rows(g, {k: high(drift[c, spot, k]) if len(drift[c, spot, k]) >= 4 else None for k in VALUES})
         if len(g) < 3: print("  fewer than 3 times: hints, not results")
         if any(w.hidden for w, _ in g): print("  it draws indirectly: only the times count here, and how much was culled takes gpu_profile = 2")
     if parts and not ok: print("  no part with an option has a usable one without it next to it: no statement")
@@ -480,11 +515,15 @@ def main():
         said = False
         for r in new:
             print(f"\n===== {r['name']} (line {r['first']} after the old part), {len(r['windows'])} windows of 300 frames")
-            if not r["windows"]:
+            if not r["windows"] and not r["ab"]:
                 print("no frame times: it stopped before the game ran, or the log was cut"); r["views"] = []
                 continue
             warn = check(r)
             if r["ab"]: said |= ab_table(r)
+            if any(w.spot for w in r["ab"]):
+                said |= route_table(r, [o for o in old if any(w.spot for w in o["ab"])])
+                end = re.findall(r"\[peak-nx\] route: (.*)", "\n".join(r["lines"]))
+                if not end or end[-1] != "done": warn.append(f"the route did not finish: {end[-1] if end else 'the log just ends'}")
             if r["bench"]:
                 warn.append("benchmark run: not compared"); good = r["views"] = []
             else:

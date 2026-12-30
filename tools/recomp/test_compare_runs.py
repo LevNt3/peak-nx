@@ -124,6 +124,34 @@ class Made(unittest.TestCase):
         out = self.run_it(self.base, start(window(), *parts))
         self.assertEqual(self.value(self.switched(out), "depth prepass + main")[2], "-5.00"); self.assertIn("draws indirectly", out)
 
+    def route(self, main=20.0, words=("haze=1", 2.0), end="done", scale="0.50", at="16.0 3.0 -373.0", **k):
+        parts, away = [], dict(main=main / 2, tris=300, draws=400)
+        for i in range(4):
+            for name, face, kw in (("mountain", "0 345", dict(main=main)), ("away", "180 0", away)):
+                for word in ("base", words[0], "base"):
+                    more = dict(k, **kw); more["main"] += (words[1] if word != "base" else 0) + 0.05 * (i % 2)
+                    parts.append(self.part(word, at=f"{at} facing {face}, view {name}", **more))
+        return start(f"Unity: [PLAY] route: Level_144, render scale {scale}, lod 0.85, shadows 75 m x1", *parts, f"Unity: [peak-nx] route: {end}", level="Level_144")
+
+    def test_route_has_a_table_for_each_view(self):
+        out = self.run_it(self.base, self.route())
+        for v in ("mountain", "away"): self.assertIn(f"haze=1: 4 times, view {v}", out)
+        self.assertNotIn("did not finish", out); self.assertNotIn("benchmark", out); self.assertNotIn("left out", out)
+        self.assertIn("did not finish: a button was pressed", self.run_it(self.base, self.route(end="a button was pressed")))
+
+    def test_two_builds_on_the_route(self):
+        out = self.run_it(self.route(), self.route(main=17.0)); cut = out[out.index("\nview mountain:"):]
+        self.assertIn("(now, 8 parts)", cut.split("\n\n")[0])          # only those without an option
+        near, far = cut.split("\nview away:")
+        self.assertEqual((self.value(near, "depth prepass + main")[2], self.value(near, "depth prepass + main")[4]), ("-3.00", "less"))
+        self.assertEqual(self.value(re.split("\n\n", far)[0], "depth prepass + main")[2], "-1.50")
+        same = self.run_it(self.route(), self.route()); self.assertNotIn("less", same[same.index("\nview mountain:"):].split("\n\n")[0])
+
+    def test_routes_that_do_not_compare(self):
+        for why, k in (("another clock", dict(clock=1.5)), ("other settings", dict(scale="0.60")), ("the camera stood more than 2 m away", dict(at="21.0 3.0 -373.0"))):
+            out = self.run_it(self.route(), self.route(**k)); self.assertEqual(out.count("not compared: " + why), 2, why)
+        out = self.run_it(self.route(), self.route().replace("Level_144\n", "Level_145\n")); self.assertIn("not compared: another level", out)
+
     def test_unknown_view(self):
         self.assertIn("no such view", self.run_it(self.base, start(*[window()] * 2), "--same-spot", "n.1#1=n.9#9"))
 
