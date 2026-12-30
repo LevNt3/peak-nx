@@ -89,23 +89,25 @@ namespace PeakNx
             };
         }
 
-        // Most of PEAK's level of detail groups ask for an animated cross-fade, but the shaders on them (rocks, foliage, bark) have
-        // none, so nothing is seen of it. By the draw counts in the logs these objects are drawn one by one, not by the GPU Resident
-        // Drawer: at the foot of the island 931 of 1551 draws, which could be 42, and occlusion culling does not reach them. Not yet
-        // tried on the console.
+        // The GPU Resident Drawer refuses every object in a level of detail group with an animated cross-fade (the engine's
+        // ParallelFilterRenderersAndCollectMaterials), and most groups of PEAK have one, though the shaders on them (rocks, foliage,
+        // bark) contain no fade. Such objects are drawn one by one, at the foot of the island 931 of 1551 draws that could be 42, and
+        // occlusion culling does not reach them. The engine looks only at animateCrossFading; its setter also tells it to look at the
+        // group's objects again. No fade mode either, like the groups that are drawn together already. Not yet tried on the console.
         // Prefabs as well, so that what is spawned later has it too. Returns how to go back; null if there are none.
         internal static Action NoFade()
         {
             var groups = new List<(LODGroup g, LODFadeMode mode)>();
             foreach (var g in Resources.FindObjectsOfTypeAll<LODGroup>())
             {
-                if (g.fadeMode == LODFadeMode.None) continue;
+                if (!g.animateCrossFading) continue;
                 groups.Add((g, g.fadeMode));
                 g.fadeMode = LODFadeMode.None;
+                g.animateCrossFading = false;
             }
             if (groups.Count == 0) return null;
-            Debug.Log($"[peak-nx] {groups.Count} level of detail groups without cross-fade");
-            return () => { foreach (var (g, mode) in groups) if (g != null) g.fadeMode = mode; };
+            Debug.Log($"[peak-nx] {groups.Count} level of detail groups without animated cross-fade");
+            return () => { foreach (var (g, mode) in groups) if (g != null) { g.fadeMode = mode; g.animateCrossFading = true; } };
         }
 
         void Update()

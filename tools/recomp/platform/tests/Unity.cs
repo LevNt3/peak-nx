@@ -23,7 +23,7 @@ namespace UnityEngine
     }
     public enum FindObjectsSortMode { None }
     public enum LODFadeMode { None, CrossFade, SpeedTree }
-    public class LODGroup : Object { public LODFadeMode fadeMode; }
+    public class LODGroup : Object { public LODFadeMode fadeMode; public bool animateCrossFading; }
     public class Component : Object
     {
         public Transform transform;

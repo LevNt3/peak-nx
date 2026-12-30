@@ -49,7 +49,7 @@ static class Tests
         Trial.Used.Clear(); RenderTuning.AllMotion = false; QualitySettings.lodBias = 0.85f; Haze(0);
         GraphicsSettings.currentRenderPipeline = urp = Pipeline();
         rock = new Material("rock"); urpLit = new Material("lit", false); leaf = new Material("GD/FoliageGD"); deadLeaf = new Material("GD/FoliageGD", false);
-        faded = new LODGroup { fadeMode = LODFadeMode.CrossFade }; plain = new LODGroup();
+        faded = Fading(); plain = new LODGroup { fadeMode = LODFadeMode.CrossFade };
         Environment.SetEnvironmentVariable("PEAKNX_RENDER", renderTest); Environment.SetEnvironmentVariable("PEAKNX_AB", words);
         Trial.Read();
         Camera.main = new Camera();
@@ -60,7 +60,7 @@ static class Tests
     }
 
     static string State() => string.Join(" ", Trial.Haze, haze.isActive, urp.gpuResidentDrawerEnableOcclusionCullingInCameras, QualitySettings.lodBias, urp.smallMeshScreenPercentage,
-        urp.shadowCascadeCount, urp.mainLightShadowmapResolution, rock.GetShaderPassEnabled(""), urpLit.GetShaderPassEnabled(""), leaf.GetShaderPassEnabled(""), deadLeaf.GetShaderPassEnabled(""), faded.fadeMode, plain.fadeMode);
+        urp.shadowCascadeCount, urp.mainLightShadowmapResolution, rock.GetShaderPassEnabled(""), urpLit.GetShaderPassEnabled(""), leaf.GetShaderPassEnabled(""), deadLeaf.GetShaderPassEnabled(""), faded.fadeMode, faded.animateCrossFading, plain.fadeMode, plain.animateCrossFading);
 
     static readonly string[] Words = { "haze=1", "still=1", "foliage=1", "occlusion=1", "lod=0.6", "small=1", "cascades=1", "shadow=1024", "fade=0" };
 
@@ -145,13 +145,16 @@ static class Tests
         Fresh("haze still=x lod=9 nonsense=1 =1"); Frames(3000); Check(AbTest.Now == "" && Mark != "" && Debug.Lines.Count(l => l.Contains("left out")) == 5, "only bad words: it stops");
     }
 
+    static LODGroup Fading() => new LODGroup { fadeMode = LODFadeMode.CrossFade, animateCrossFading = true };
+    static bool Fades(LODGroup g) => g.animateCrossFading && g.fadeMode == LODFadeMode.CrossFade;
     static void CrossFade()
     {
-        Fresh(); Check(faded.fadeMode == LODFadeMode.CrossFade, "as in PEAK unless asked");
-        Fresh(null, "fade=1"); Check(faded.fadeMode == LODFadeMode.CrossFade && Debug.Lines.Any(l => l.Contains("unknown")), "only fade=0 means something");
-        Fresh(null, "fade=0"); Check(faded.fadeMode == LODFadeMode.None, "off for a level");
-        var next = new LODGroup { fadeMode = LODFadeMode.SpeedTree }; SceneManager.Load("Level_8"); Check(next.fadeMode == LODFadeMode.None, "and for the next one");
-        Fresh("fade=0"); Until("fade=0"); Frames(5); UnityEngine.Object.Destroy(faded); Until("base"); Check(plain.fadeMode == LODFadeMode.None, "a group that is gone does not matter");
+        Fresh(); Check(Fades(faded), "as in PEAK unless asked");
+        Fresh(null, "fade=1"); Check(Fades(faded) && Debug.Lines.Any(l => l.Contains("unknown")), "only fade=0 means something");
+        Fresh(null, "fade=0"); Check(!faded.animateCrossFading && faded.fadeMode == LODFadeMode.None, "off for a level");
+        Check(plain.fadeMode == LODFadeMode.CrossFade, "a fade that is not animated is left alone");
+        var next = Fading(); SceneManager.Load("Level_8"); Check(!next.animateCrossFading, "and for the next one");
+        Fresh("fade=0"); var other = Fading(); Until("fade=0"); Check(!other.animateCrossFading, "A/B: off"); Frames(5); UnityEngine.Object.Destroy(faded); Until("base"); Check(Fades(other), "a group that is gone does not matter");
     }
 
     static void MaterialsThatComeAndGo()

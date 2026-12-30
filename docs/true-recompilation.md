@@ -217,12 +217,13 @@ covered against 62 %. Everything below is one level, one spot.
 **Why occlusion culling saved so little.** 81 % of the triangles at the mountain are completely hidden (foliage counted as solid, so a
 little too high), yet with `occlusion=1` 694 k were still drawn directly. They fit one group: objects in level of detail groups with an
 animated cross-fade, 931 objects with 642 k triangles, against 944 direct draws with 694 k in the log. All the rest gives about 620 draws
-(606 indirect in the log). So these objects seem not to go through the GPU Resident Drawer: each is a draw of its own, and occlusion
-culling cannot reach them. Drawn together they would be 42 draws, 662 instead of 1,551 for the pass.
-This is a match of numbers; the place in the engine that decides it was not found.
+(606 indirect in the log). The engine's code says why: the GPU Resident Drawer refuses an object whose level of detail group has
+`animateCrossFading` set (`ParallelFilterRenderersAndCollectMaterials` in libunity). Each is a draw of its own, and occlusion culling
+cannot reach it. Drawn together they would be 42 draws, 662 instead of 1,551 for the pass. Everything else about PEAK's materials is
+fine for it: "supports indirect" there only means a shader without tessellation.
 
 PEAK gains nothing from the fade: of about 41,600 uses of a material in those groups all but 120 (`URP/Lit`) have a shader without one.
-`render_test = fade=0` (or `ab = fade=0`) sets these groups to no fade. Off by default, not yet in a build, not tried on the console.
+`render_test = fade=0` (or `ab = fade=0`) takes the animated cross-fade off these groups. Off by default, not yet in a build, not tried on the console.
 To be measured: draws in the main pass (should fall to about 660), CPU time, and the same together with `occlusion=1`, which only then
 can hide the far rocks. The levels may switch a little differently: now both may be drawn for a moment, then it is one step.
 
