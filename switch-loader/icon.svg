@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="#14304a"/>
+  <circle cx="190" cy="62" r="26" fill="#ffd27a"/>
+  <path d="M0 200 L70 96 L104 140 L140 58 L212 176 L232 150 L256 184 V256 H0Z" fill="#3f7fa6"/>
+  <path d="M140 58 L116 113 L132 104 L142 120 L154 102 L170 107Z" fill="#fff"/>
+  <rect y="184" width="256" height="72" fill="#e2543a"/>
+  <text x="128" y="215" font-family="Noto Sans" font-weight="900" font-size="32" text-anchor="middle" fill="#fff">PEAK</text>
+  <text x="128" y="243" font-family="Noto Sans" font-weight="700" font-size="22" text-anchor="middle" fill="#fff">RECOMPILED</text>
+</svg>

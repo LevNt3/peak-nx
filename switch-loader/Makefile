@@ -16,7 +16,7 @@ SCRATCH     ?= $(TOPDIR)/../scratch/recomp/nvk
 NVK_SDK     ?= $(SCRATCH)/sdk/opt/devkitpro/portlibs/switch
 PORTROOT    ?= $(SCRATCH)/portroot/opt/devkitpro/portlibs/switch
 TARGET      := peak-nx-recomp
-APP_TITLE   := PEAK
+APP_TITLE   := PEAK Recompiled
 APP_AUTHOR  := peak-nx
 APP_VERSION := 0.1.0
 BUILD       := build
@@ -54,7 +54,7 @@ all:
 clean:
 	@rm -rf $(BUILD) $(TARGET).nro $(TARGET).nacp $(TARGET).elf
 else
-NROFLAGS := --nacp=$(OUTPUT).nacp
+NROFLAGS := --nacp=$(OUTPUT).nacp --icon=$(TOPDIR)/icon.jpg
 all: $(OUTPUT).nro
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf: $(OFILES) nvk/libvulkan.a

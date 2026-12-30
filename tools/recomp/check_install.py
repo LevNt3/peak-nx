@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = "/switch/peak-nx/"
 LIB, CODE, NRO, CONFIG, BASE = (ROOT + n for n in ("lib/libil2cpp.so", "lib/code.apk", "peak-nx-recomp.nro", "config.txt", "base.apk"))
 BASE_SIZE = 1867571902      # on the card since 26 December; its two lists of scripts are those of every code.apk since then
+LISTED = "/switch/peak-nx-recomp/peak-nx-recomp.nro"     # the same loader where sphaira's homebrew list finds it, with a name and an icon
 KEEP_FREE = 200 << 20       # besides the uploads: logs and caches
 ASIDE, CONFIG_BACKUP = ".replaced", ".pre-island"
 TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"}, 2: {"fps": "1", "gpu_profile": "1", "profile": "100"},
@@ -120,6 +121,10 @@ def check_package(folder):
     except Exception as e: bad.append(f"libil2cpp.so / code.apk cannot be read: {type(e).__name__} {e}")
     nro, elf = local(NRO).read_bytes(), (folder / "peak-nx-recomp.elf").read_bytes()
     if nro[16:20] != b"NRO0": bad.append("the loader is not an .nro")
+    if LISTED in [i.target for i in items] and local(LISTED).is_file():
+        n = struct.unpack_from("<I", nro, 24)[0]; other = local(LISTED).read_bytes()
+        if other[:n] != nro[:n]: bad.append("the loader for the homebrew list is another program than peak-nx-recomp.nro")
+        if other[n:n + 4] != b"ASET" or not struct.unpack_from("<Q", other, n + 16)[0]: bad.append("the loader for the homebrew list has no icon")
     note = elf.find(b"\x04\0\0\0\x14\0\0\0\x03\0\0\0GNU\0")        # build id, 20 bytes
     if note < 0: bad.append("peak-nx-recomp.elf has no build id")
     elif nro[0x40:0x54] != elf[note + 16:note + 36]: bad.append("peak-nx-recomp.elf is of another build than the .nro")

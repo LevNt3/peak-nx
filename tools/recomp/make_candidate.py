@@ -28,6 +28,13 @@ with tempfile.TemporaryDirectory(dir=ROOT / "scratch/recomp") as d:
     (pack / "base.apk").unlink(); shutil.move(pack, out / "switch/peak-nx")
 shutil.copy2(ROOT / "scratch/recomp/out/arm64-v8a/libil2cpp.sym.so", out); shutil.copy2(ROOT / "switch-loader/peak-nx-recomp.elf", out)
 
+# sphaira's homebrew list opens <folder>/<folder>.nro and then skips the rest of the folder, so peak-nx.nro (the older viewer) hides the
+# loader. The same program again in a folder of its own, with a name and an icon; it finds the game in /switch/peak-nx (bp_root.c).
+listed = out / c.LISTED[1:]; listed.parent.mkdir(parents=True)
+with tempfile.TemporaryDirectory() as d:
+    subprocess.run(["/opt/devkitpro/tools/bin/nacptool", "--create", "PEAK Recompiled", "peak-nx", "0.1.0", d + "/n"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["/opt/devkitpro/tools/bin/elf2nro", out / "peak-nx-recomp.elf", listed, "--nacp=" + d + "/n", f"--icon={ROOT / 'switch-loader/icon.jpg'}"], check=True, stdout=subprocess.DEVNULL)
+
 lines = [f"{a.title}", f"Commit {commit}. Not run on a Switch yet, and never measured.", "",
          "HOW TO INSTALL: tools/recomp/check_install.py --help. It needs the card's state first (--ask, --card) and gives the steps.",
          *([f"The names ending in .pre-island are taken: add --config-backup {keep} to every call."] if a.installed else []),
@@ -42,6 +49,8 @@ for kind, names in (("COPY", [t for t in (c.LIB, c.CODE, c.NRO) if t not in same
         lines += [f"  replaces  {old.old}  (last known)", f"  backup    {old.backup}"] if kind == "COPY" else []
         lines += [""]
         if kind == "CHECK" and old.sha != c.sha(p): sys.exit(f"{t} differs from {a.like.name}: it would have to be copied as well")
+lines += ["NEW FILE: push it alone, after making its folder. Not part of the swap, and nothing depends on it.", "", f"COPY  {c.LISTED}",
+          f"  source    {listed}", f"  size      {listed.stat().st_size}", f"  sha256    {c.sha(listed)}", "  replaces  nothing", ""]
 setting = "\n  ".join(f"{k} = {v}" for k, v in c.TEST["route"].items())
 more = f" --config-backup {keep}" if keep != c.CONFIG_BACKUP else ""
 lines += [f"base.apk stays on the card ({c.BASE_SIZE} bytes).", "", f"""CONFIG  /switch/peak-nx/config.txt, made from the card's own: check_install.py <this folder> --config pulled.txt --start route --out new.txt
