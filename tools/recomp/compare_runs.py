@@ -73,6 +73,7 @@ class Window:
         self.shaded = collections.defaultdict(lambda: [0, 0, 0, 0])
         self.indirect_in = set()                           # the passes with indirect draws, if the loader says so (from 29 Dec on)
         self.count, self.spread = 1, {}
+        self.each = {}                                     # every line on its own: ms, passes, draws, triangles, and what was shaded
         self.gpu = self.inside = self.ref = None
         self.stats = False
 
@@ -82,6 +83,8 @@ class Window:
         if not k:
             return
         self.ms[k] += ms
+        sub = re.search(r", subpass (\d+)", m[11]); c = SHADED.search(m[11])
+        self.each[k, f"{w}x{h}", color, n, int(sub[1]) if sub else 0] = [ms, float(m[8]), int(m[9]), int(m[10])] + ([int(x or 0) for x in c.groups()] if c else [None] * 4)
         prepass = k == "depth prepass + main" and n != 2
         if not prepass and ", subpass" not in m[11]:       # a new loader times subpasses one by one: add them up
             self.passes[k] += float(m[8])
@@ -318,6 +321,28 @@ def route_table(new, old):
     return said
 
 
+def view_table(run):
+    """Every pass of the route's views, from the parts without an option: what it costs, and with gpu_profile = 2 what it shades."""
+    for spot in sorted({w.spot for w in run["ab"] if w.spot}, reverse=True):
+        g = [w for w in run["ab"] if w.spot == spot and w.word == "base" and usable(w)]
+        if not g: continue
+        med = lambda x: statistics.median(x)
+        print(f"\nview {spot} by itself: {len(g)} parts, {clock(g[0])}; {1000 / med([1000 / w.fps for w in g]):.1f} fps, "
+              f"{med([1000 / w.fps for w in g]):.1f} ms a frame, slowest part {max(1000 / w.fps for w in g):.1f}; GPU {med([w.gpu for w in g]):.1f} ms")
+        print("  pass                                   ms   draws  k tris |  k vert.  on screen  k pixels  layers  ns/vertex  ns/pixel")
+        keys = collections.Counter(k for w in g for k in w.each)
+        lines = [(k, [med([w.each[k][i] for w in g if k in w.each and w.each[k][i] is not None] or [-1]) for i in range(8)]) for k, n in keys.items() if n * 2 > len(g)]
+        for (name, size, color, n, sub), (ms, passes, draws, tris, vs, ps, seen, drawn) in sorted(lines, key=lambda x: -x[1][0]):
+            if ms < 0.1: continue
+            if name == "depth prepass + main": name = "main" if sub == 1 else "after main" if sub else "depth prepass"     # one render pass from 27 Dec on
+            w, h = map(int, size.split("x"))
+            more = ("" if vs < 0 else f" | {vs:8.0f} {seen:6.0f} {f'{100 * seen / drawn:3.0f}%' if drawn > 0 else '    '} {ps:9.0f} {ps * 1000 / (w * h):7.1f} "
+                    f"{ms * 1000 / vs if vs else 0:10.1f} {ms * 1000 / ps if ps else 0:9.1f}")
+            print(f"  {name:17}{size:>10}{f' part {sub + 1}' if sub else '':7}{ms:7.2f} {draws:7.0f} {tris:7.0f}{more}")
+        if any(w.stats for w in g): print("  layers: how often each pixel of the pass is shaded. ns/vertex, ns/pixel: the whole time over one of them, so an upper limit.\n"
+                                          "  A pass held up by pixels costs the same ns/pixel in both views; one held up by geometry the same ns/vertex.")
+
+
 def ab_table(run):
     """The options switched on and off in one run (AbTest.cs)."""
     parts = run["ab"]
@@ -519,7 +544,8 @@ def main():
                 print("no frame times: it stopped before the game ran, or the log was cut"); r["views"] = []
                 continue
             warn = check(r)
-            if r["ab"]: said |= ab_table(r)
+            if any(w.word != "base" for w in r["ab"]): said |= ab_table(r)
+            if any(w.spot for w in r["ab"]): view_table(r); said = True
             if any(w.spot for w in r["ab"]):
                 said |= route_table(r, [o for o in old if any(w.spot for w in o["ab"])])
                 end = re.findall(r"\[peak-nx\] route: (.*)", "\n".join(r["lines"]))

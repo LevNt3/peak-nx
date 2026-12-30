@@ -145,6 +145,13 @@ class Made(unittest.TestCase):
         self.assertNotIn("did not finish", out); self.assertNotIn("benchmark", out); self.assertNotIn("left out", out)
         self.assertIn("did not finish: a button was pressed", self.run_it(self.base, self.route(end="a button was pressed")))
 
+    def test_route_without_options_shows_each_pass(self):
+        log = self.route(words=("base", 0.0), shaded=(4000, 460.8, 500, 2000)).replace("460.8 k", "461 k")
+        out = self.run_it(self.base, log); far = out[out.index("view away by itself"):]
+        row = re.search(r"(?m)^  depth prepass +640x360 .*$", out[out.index("view mountain by itself: 12 parts, overclocked"):])[0].split("|")[1].split()
+        self.assertEqual(row, ["4000", "500", "25%", "461", "2.0", "5.0", "43.4"])       # 20 ms over 4000 k vertices and 461 k pixels
+        self.assertIn("ns/vertex", far); self.assertNotIn("switched on and off", out); self.assertNotIn("no comparison was possible", out)
+
     def test_two_builds_on_the_route(self):
         out = self.run_it(self.route(), self.route(main=17.0)); cut = out[out.index("\nview mountain:"):]
         self.assertIn("(now, 8 parts)", cut.split("\n\n")[0])          # only those without an option

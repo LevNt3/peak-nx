@@ -222,6 +222,8 @@ measures every word in both views. Any button ends it. It covers the beach only:
 - `compare_runs.py <folder>` prints a table per word and view. For two builds, one run each: `compare_runs.py <new> --base <old>`
   compares the views. It refuses another level, clock, position or other graphics settings.
 - `check_install.py ... --config pulled.txt --start route --out new.txt` makes the `config.txt`.
+- Without `ab` it measures only the plain picture: 24 parts, about 4 minutes on the island. With `gpu_profile = 2` the log also has the
+  vertices and pixels each pass shades. `compare_runs.py` prints every pass of both views with them, to tell geometry from pixels.
 
 First run on the console (30 Dec, island6, stock clocks, Medium render scale, Level_144): it finished, 56 of 56 parts count.
 Mountain 82.6 ms a frame (12.1 fps; GPU about 71 ms), sea 42.2 ms (23.7 fps; GPU about 33 ms). What each word costs, view by view:
