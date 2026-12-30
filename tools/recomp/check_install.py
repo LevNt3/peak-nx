@@ -124,6 +124,18 @@ def check_package(folder):
     if note < 0: bad.append("peak-nx-recomp.elf has no build id")
     elif nro[0x40:0x54] != elf[note + 16:note + 36]: bad.append("peak-nx-recomp.elf is of another build than the .nro")
     if wants_ab and b"PEAKNX_AB" not in nro: bad.append("the test needs the setting ab, this loader does not know it")
+    if "bench = island" in (folder / "MANIFEST.txt").read_text(): bad += check_route(local(CODE), nro)
+    return bad
+
+
+def check_route(code_apk, nro):
+    """The benchmark that plays by itself needs the loader (saves nothing), the game code and its start in the lists."""
+    bad = [] if ROUTE in nro else ["this loader does not know bench = island and would let it save"]
+    with zipfile.ZipFile(code_apk) as z:
+        one = lambda end: next(z.read(n) for n in z.namelist() if n.endswith(end))
+        if b"IslandRoute\0" not in one("global-metadata.dat"): bad.append("the game code has no IslandRoute")
+        boot = [r for r in json.loads(one("RuntimeInitializeOnLoads.json"))["root"] if (r["assemblyName"], r["className"], r["methodName"]) == ("PlayTest", "PlayTest", "Boot")]
+        if not boot or "PlayTest.dll" not in json.loads(one("ScriptingAssemblies.json"))["names"]: bad.append("PlayTest is not started: packed without --playtest")
     return bad
 
 

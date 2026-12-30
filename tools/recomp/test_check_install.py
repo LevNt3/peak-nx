@@ -131,6 +131,12 @@ class Package(unittest.TestCase):
         self.accept(c.NRO, TESTB); self.says("the test needs the setting ab"); self.says("another build than the .nro")
         self.accept(c.NRO, DIAG / "island3" / c.NRO[1:]); self.says("forbidden loader")
 
+    def test_benchmark_that_is_not_there(self):                  # island5 with a manifest that promises it
+        self.put("MANIFEST.txt", (self.d / "MANIFEST.txt").read_text() + "\n  bench = island\n"); self.sums()
+        self.says("would let it save"); self.says("the game code has no IslandRoute")
+        self.assertFalse(any("PlayTest" in b for b in c.check_package(self.d)))
+        self.accept(c.CODE, TESTA / "code.apk"); self.says("packed without --playtest")
+
     def test_missing_and_damaged(self):
         shader = next(i.target for i in c.manifest(self.d)[0] if "/shaders/" in i.target)
         (self.d / shader[1:]).unlink(); self.says("missing in the package")
