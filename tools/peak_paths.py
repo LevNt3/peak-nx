@@ -9,15 +9,16 @@ from pathlib import Path
 
 def find_peak_data(explicit: str | Path | None = None) -> Path:
     """Locate PEAK_Data strictly read-only without assuming /mnt/sda1."""
-    candidates: list[Path] = []
-    if explicit:
-        p = Path(explicit)
-        candidates.append(p if p.name == "PEAK_Data" else p / "PEAK_Data")
-    env_dir = os.environ.get("PEAK_DIR")
-    if env_dir:
-        p = Path(env_dir)
-        candidates.append(p if p.name == "PEAK_Data" else p / "PEAK_Data")
+    # A folder that was named is the only one that counts: Steam's copy may be another version.
+    named = explicit or os.environ.get("PEAK_DIR")
+    if named:
+        p = Path(named)
+        p = p if p.name == "PEAK_Data" else p / "PEAK_Data"
+        if (p / "globalgamemanagers").is_file():
+            return p
+        raise FileNotFoundError(f"no PEAK in {named} (--peak-dir or PEAK_DIR)")
 
+    candidates: list[Path] = []
     # Parse Steam libraryfolders.vdf if present
     vdf_paths = [
         Path.home() / ".local/share/Steam/steamapps/libraryfolders.vdf",
