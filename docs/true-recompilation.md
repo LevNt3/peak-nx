@@ -59,6 +59,9 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
   `fade=1` brings back the cross-fade of PEAK's level of detail groups. It is off by default since 31 December 2026 (the maintainer's
   decision): that saves about 7.5 ms a frame at the mountain, and no difference was found in pictures (see "What the offline scene shows").
   Builds up to island10 have it on by default instead and need the line `render_test = fade=0`, which later builds accept too.
+- `lift_wind = 1` — the wind of the foliage is worked out per vertex instead of per pixel (`spirv_lift.h`): about 8 ms less GPU time at the mountain.
+  Off by default, because the picture is not bit for bit the same.
+- `early_submit = 0`, `spare_blocks = 0` — turn off two savings that are on by default and change nothing in the picture (see "Frame pacing").
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
   `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=1`.
   Words joined with `+` are switched on together: `fade=1+occlusion=1`. To compare the cross-fade: `ab = fade=1` (up to island10: `ab = fade=0`).
@@ -336,6 +339,30 @@ Sixth run (31 Dec, island11 = commit edaa459, the first package built on another
 finished. The fade is off by itself, again 1,410, 83 and 11,671 groups. Mountain 13.0 fps (77.0 ms, 12 parts of 74.8 to 86.7 ms), with `fade=1` 12.1 fps
 (82.9 ms, 4 parts); sea 23.9 fps (41.9 ms), with `fade=1` 24.4 fps (40.9 ms). So the default saves 5.9 ms at the mountain; the 1.0 ms it loses at the sea is close to the noise.
 The loader, now compiled with GCC 16.2.0 only, closed PEAK to HOME without an error message, and the saves stayed the same.
+
+### Frame pacing
+
+Unity handed a whole frame to the GPU in one piece, once the render thread had recorded all of it, and the main thread starts a frame when the one
+two before it is finished. So a frame took max(GPU, (C + G) / 2, main thread), with G the GPU time and C the time from that start until the
+frame was handed over, about 80 ms at the mountain. Three changes (31 Dec, one start each, `bench = island`, `gpu_profile = 1`, stock clocks, medians of 12 parts):
+
+| build and settings | mountain | GPU busy there | sea |
+|---|---|---|---|
+| island11 | 76.0 ms, 13.2 fps | 70.9 ms | 42.5 ms, 23.5 fps |
+| `lift_wind` | 72.4 ms, 13.8 fps | 63.0 ms | 41.7 ms, 24.0 fps |
+| `lift_wind`, `early_submit` | 70.0 ms, 14.3 fps | 63.0 ms | 39.6 ms, 25.2 fps |
+| `early_submit`, `spare_blocks` (the default now) | 74.7 ms, 13.4 fps | 73.3 ms | 37.0 ms, 27.0 fps |
+
+- `lift_wind`: shadow map 13.0 to 7.1 ms, prepass 11.5 to 9.2, motion vectors 3.0 to 2.4. All three together were not measured yet; estimated about 69 ms at the mountain.
+- `early_submit = <ms>`: the loader hands over the recorded passes after a pass ends, at most once every so many ms. The GPU starts sooner, but then waits
+  about 7 ms in the middle of a frame at the mountain with `lift_wind` on.
+- `spare_blocks`: Unity takes and gives back one block of 4.9 MB in every frame. Clearing and mapping it took 4.7 % of the main thread's time, now 0.15 % (`oc_spare.h`).
+- In the last run smoke took 1.9 ms more than in the first one, so the mountain gained more from the two defaults than 1.3 ms, or the difference is noise.
+- At the mountain the GPU now limits the frame, at the sea the main thread. Left there: about 2.2 ms a frame waiting for a lock of the sound system
+  (`FMOD::SystemI::flushDSPConnectionRequests`). The benchmark's airport windows were not slower, but they are not a fixed measurement.
+
+Pictures of the same flight (`bench = pictures`, `ab = shadow=1024`, `lift_wind = 1`): foliage without holes or missing leaves next to the film of island10,
+whose camera stood slightly differently. With `shadow=1024` the shadows of palm leaves are a little softer and small spots of sun on trunks disappear.
 
 Fourth run (31 Dec, `gpu_profile = 3`, `no_empty_fs = 1`): finished. What the shader lines say (times of shaders overlap, so they only
 give the order; names come from the length of the program, so a few are guesses):
