@@ -19,3 +19,6 @@ switch-loader/*.elf
 
 # Burst compiler cache: compiled game code
 /Library/
+
+# Code graph (graphify): built from decompiled/ as well, never publish
+graphify-out/
