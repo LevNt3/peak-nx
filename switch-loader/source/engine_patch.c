@@ -64,6 +64,23 @@ static void java_call(void ***method) {
   ((void (*)(void *))ENGINE(0xaa8d60))(&scope);
 }
 
+/* ---- submitting ----------------------------------------------------------------------------- */
+/* early_submit (config.txt, milliseconds, 0: off). Unity hands a frame to the GPU in one piece, when the render thread has recorded all of it.
+ * On an island that is about 8 ms after the GPU finished the frame before, and it waits. Here GfxDevice::EndRenderPass also hands over what is
+ * recorded so far, if the last time was at least so long ago, through the engine's own GfxDeviceVK::Flush (GL.Flush). The commands and their
+ * order stay the same, and only a submit that presents counts for maxQueuedFrames, so a picture is not shown later than before. */
+int bp_early_submit = 0;
+static void (*end_render_pass_orig)(void *);
+static void end_render_pass(void *device) {
+  end_render_pass_orig(device);
+  if (*(uintptr_t *)(*(uintptr_t *)device + 0xb70) != ENGINE(0x12880ac)) return;       /* the main thread's recorder, not GfxDeviceVK */
+  static u64 last; static uint32_t n;
+  if (armTicksToNs(armGetSystemTick() - last) < (u64)bp_early_submit * 1000000) return;
+  ((void (*)(void *))ENGINE(0x128342c))(device);
+  last = armGetSystemTick();
+  if (!n++ || n % 5000 == 0) debugPrintf("[engine] early_submit: %u times\n", n);
+}
+
 /* ---- sound ---------------------------------------------------------------------------------- */
 /* Long sounds (ambience loops, music) that PEAK's PC build decompresses when they load, 237 MB of them in a level, stay
  * compressed and are decoded while they play: Unity's own "compressed in memory" mode, chosen per clip. The limit leaves
@@ -560,6 +577,7 @@ void patch_engine(void) {
   /* Baselib_Memory_SetPageStateEx(NoAccess): calls madvise(DONTNEED) immediately before mprotect(PROT_NONE). On Switch
    * madvise_fake zeroes the pages (1.7% of island UnityMain) right before mprotect unmaps and frees them. mov w0, #0. */
   patch_word(0x15d8cc4, 0x94130e7b, 0x52800000, "decommit madvise");
+  if (bp_early_submit > 0) end_render_pass_orig = (void (*)(void *))patch_function(0x11aa63c, 0xd10203ff, end_render_pass, "early submit");
 #if MEMPROF
   void engine_mem_install(void (*)(uint32_t, void *)); engine_mem_install(patch_jump);
 #endif

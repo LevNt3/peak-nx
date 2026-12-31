@@ -6,7 +6,7 @@
  * are enough. Both programs of a pair are rewritten: the vertex shader gets a copy of the fragment shader up to O, runs it for
  * T = 0 and T = 1 and hands over A and B; the fragment shader uses them. What is unused after that, the driver removes.
  *
- * Nothing of the game is in here: T and O are found by their ids in programs the player's own copy of the game brings. */
+ * spirv_find_wind knows PEAK's foliage by the few instructions around T and returns the ids of T and O. */
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>
@@ -242,4 +242,31 @@ static inline int spirv_no_discard(const uint32_t *w, size_t n, spv_buf *o) {
   if (i != n || !kills || o->bad) { free(o->w); o->w = NULL; return 0; }
   spv_buf head = {0}; spv_put(&head, w, 5); spv_put(&head, o->w, o->n); free(o->w); *o = head;
   return !o->bad;
+}
+
+/* PEAK's foliage is known by its wind: something times 3, plus something times 0.1, and the first division of two numbers after that is the
+ * offset O. 2: and the something is a red channel T, times one or two values, so it can be lifted. 1: foliage, but T is further away. 0: no foliage. */
+static inline int spirv_find_wind(const uint32_t *w, size_t n, uint32_t *T, uint32_t *O) {
+  enum { NONE, SAMPLE, RED, TIMES, TIMES3, TIMES01, SUM };
+  uint32_t sample = 0, red = 0, c[2][8]; int step = NONE, cs[2] = { 0, 0 };   /* 3.0 and 0.1: there may be several of one value */ size_t i, l;
+  if (n < 5 || w[0] != 0x07230203) return 0;
+  for (i = 5; i < n && (l = w[i] >> 16) && i + l <= n; i += l) {
+    const uint32_t op = w[i] & 0xffff;
+    if (op == 61 || op == 62 || op == 65 || op == 127) continue;          /* loads, stores and signs in between */
+    if (step == SUM) {
+      if (op != 136) continue;
+      for (size_t k = 5; k < i; k += w[k] >> 16) if (w[k] == (4u << 16 | 23) && w[k + 1] == w[i + 1] && w[k + 3] == 2) { *T = red; *O = w[i + 2]; return red ? 2 : 1; }
+      continue;
+    }
+#define TIMES_(x) ({ int hit_ = 0; if (op == 133) for (int k_ = 0; k_ < cs[x]; k_++) hit_ |= w[i + 3] == c[x][k_] || w[i + 4] == c[x][k_]; hit_; })
+    if (op == 43 && l == 4) for (int k = 0; k < 2; k++) if (w[i + 3] == (k ? 0x3dcccccdu : 0x40400000u) && cs[k] < 8) c[k][cs[k]++] = w[i + 2];
+    if (op == 87) { sample = w[i + 2]; step = SAMPLE; }
+    else if (step == SAMPLE && op == 81 && l == 5 && w[i + 3] == sample && !w[i + 4]) { red = w[i + 2]; step = RED; }
+    else if (TIMES_(0)) { if (step != TIMES) red = 0; step = TIMES3; }
+    else if (step == TIMES3 && TIMES_(1)) step = TIMES01;
+    else if (step == TIMES01 && op == 129) step = SUM;
+    else step = (step == RED || step == TIMES) && op == 133 ? TIMES : NONE;
+#undef TIMES_
+  }
+  return 0;
 }

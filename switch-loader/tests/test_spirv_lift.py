@@ -170,8 +170,8 @@ FRAG = '''#version 450
 layout(location=0) in vec4 uv; layout(location=1) in vec4 world; layout(location=2) flat in uint n; layout(location=0) out vec4 o;
 layout(set=1,binding=0) uniform A { vec4 size; float time, strength, cut; }; layout(set=0,binding=2) uniform sampler3D area; layout(set=0,binding=1) uniform sampler2D fine, base;
 void main() { vec2 q = world.xz * 0.2 + time; float w; if (n > 1u) { w = strength * 2.0; } else { w = strength; }
-  float k = clamp(texture(area, world.xyz).a, 0.1, 0.9) * w; float t = texture(fine, world.xy * 10.0).x;
-  vec2 off = vec2(k * t + sin(q.x) * sqrt(dot(q, q))) / size.xy; vec4 c = texture(base, uv.xy + off); if (c.a < cut * 0.5) discard; o = c; }'''
+  float k = clamp(texture(area, world.xyz).a, 0.1, 0.9) * w; float b = sin(q.x) * sqrt(dot(q, q)), t = texture(fine, world.xy * 10.0).x;
+  float f = t * k * 3.0 + b * 0.1; vec2 off = vec2(f) / size.xy; vec4 c = texture(base, uv.xy + off); if (c.a < cut * 0.5) discard; o = c; }'''
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as d:
         Path(d, 't.c').write_text('''#include <stdio.h>
@@ -179,6 +179,7 @@ if __name__ == '__main__':
 static uint32_t *rd(const char *p, size_t *n) { FILE *f = fopen(p, "rb"); if (!f) exit(2); fseek(f, 0, SEEK_END); *n = (size_t)ftell(f) / 4; rewind(f); uint32_t *w = malloc(*n * 4); if (fread(w, 4, *n, f) != *n) exit(2); fclose(f); return w; }
 static void wr(const char *p, spv_buf *b) { FILE *f = fopen(p, "wb"); fwrite(b->w, 4, b->n, f); fclose(f); free(b->w); }
 int main(int c, char **a) { size_t vn, fn; uint32_t *v = rd(a[1], &vn), *f = rd(a[2], &fn); spv_buf vo, fo;
+  if (c == 3) { uint32_t t = 0, o = 0; int r = spirv_find_wind(f, fn, &t, &o); printf("%d %u %u", r, t, o); return 0; }
   if (c == 4) { if (!spirv_no_discard(v, vn, &fo)) { puts("refused"); return 1; } wr(a[3], &fo); return 0; }
   if (c != 7 || !spirv_lift(v, vn, f, fn, (uint32_t)atoi(a[3]), (uint32_t)atoi(a[4]), &vo, &fo)) { puts("refused"); return 1; }
   wr(a[5], &vo); wr(a[6], &fo); return 0; }''')
@@ -198,6 +199,8 @@ int main(int c, char **a) { size_t vn, fn; uint32_t *v = rd(a[1], &vn), *f = rd(
             if op == 81 and len(samples) == 2 and x[2] == samples[1]: T = x[1]
             if op == 136: O = x[1]
         check(d + '/t', d, d + '/v.vert.spv', d + '/f.frag.spv', T, O)
+        find = lambda f: tuple(map(int, subprocess.run([d + '/t', f, f], capture_output=True, text=True, check=True).stdout.split()))
+        assert find(d + '/f.frag.spv') == (2, T, O) and find(d + '/v.vert.spv')[0] == 0, 'finds the wrong place'
         assert 0 < check_lit(d + '/t', d, d + '/f.frag.spv') < 40
         for bad in ((T, T), (O, O), (1, 1)): assert subprocess.run([d + '/t', d + '/v.vert.spv', d + '/f.frag.spv', str(bad[0]), str(bad[1]), d + '/x', d + '/y'], capture_output=True).returncode == 1, 'took a wrong id'
         assert subprocess.run([d + '/t', d + '/f.frag.spv', d + '/v.vert.spv', str(T), str(O), d + '/x', d + '/y'], capture_output=True).returncode == 1, 'took a swapped pair'

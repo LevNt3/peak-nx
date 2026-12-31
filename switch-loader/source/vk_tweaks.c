@@ -15,10 +15,8 @@
  * shader_swap (off unless 1, an experiment that changes the picture): compute shaders are replaced by <root>/shaders/<sum of
  *   the original>.spv if there is such a file. tools/recomp/stp_mobile.py makes one for the upscaler.
  *
- * lift_wind (off unless set, until it is measured): see spirv_lift.h. The foliage's wind is worked out per corner instead of per pixel.
- *   1: in the shadow map and the motion vectors. 2: in the depth prepass, and the lit pass, which only draws where the prepass did, stops
- *   deciding for itself where the leaves have holes. 3: both. The shaders are listed in <root>/shaders/wind.txt, made on a PC from PEAK's
- *   own files: sum of the vertex shader (0: a lit pass), sum of the fragment shader, the ids T and O, 1 or 2 as above.
+ * lift_wind (off unless 1): see spirv_lift.h. The foliage's wind is worked out per corner instead of per pixel in the shadow map, the depth
+ *   prepass and the motion vectors. The lit pass draws only where the prepass did, and stops deciding for itself where the leaves have holes.
  *
  * keep_zcull (off unless 1, an experiment): the driver keeps the hardware's coarse depth between passes only for depth
  *   images that are never the target of a copy, and the engine asks for that right on all of its images without using it.
@@ -178,20 +176,6 @@ static int redundant_depth_write(const VkGraphicsPipelineCreateInfo *p) {
   return fs;
 }
 /* ---- lift_wind ---- */
-typedef struct { uint64_t vs, fs; uint32_t t, o, bit; } Wind;             /* vs 0: a lit pass */
-static const Wind *wind_list(int *count) {
-  static Wind list[32]; static int n = -1; static Mutex m;
-  mutexLock(&m);
-  if (n < 0) {
-    char path[640]; snprintf(path, sizeof path, "%s/shaders/wind.txt", bp_game_root());
-    FILE *f = fopen(path, "r"); char line[128]; n = 0;
-    while (f && n < 32 && fgets(line, sizeof line, f)) { Wind *w = &list[n]; if (sscanf(line, "%lx %lx %u %u %u", &w->vs, &w->fs, &w->t, &w->o, &w->bit) == 5) n++; }
-    if (f) fclose(f);
-    debugPrintf("[vk] lift_wind = %d: %d shaders are listed in %s\n", bp_lift_wind, n, path);
-  }
-  mutexUnlock(&m);
-  *count = n; return list;
-}
 static VkShaderModule module_of(VkDevice d, spv_buf *b) {
   const VkShaderModuleCreateInfo c = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, b->n * 4, b->w }; VkShaderModule m = VK_NULL_HANDLE;
   if (NEXT(vkCreateShaderModule)(d, &c, NULL, &m) != VK_SUCCESS) m = VK_NULL_HANDLE;
@@ -205,27 +189,20 @@ static void lifted(VkDevice d, const VkGraphicsPipelineCreateInfo *p, VkShaderMo
     if (k == 2 || !(w[k] = code_of(p->pStages[i].module, &n[k])) || p->pStages[i].pSpecializationInfo) return;
   }
   if (!w[0] || !w[1]) return;
-  static _Atomic uint32_t pairs, lit, failed; spv_buf v, f; int count; const Wind *list = wind_list(&count);
-  const uint64_t fs = sum_of_code(w[1], n[1] / 4); const VkPipelineDepthStencilStateCreateInfo *z = p->pDepthStencilState;
-  if (bp_lift_wind & 2 && z && z->depthTestEnable && !z->depthWriteEnable && z->depthCompareOp == VK_COMPARE_OP_EQUAL)
-    for (int i = 0; i < count; i++) if (!list[i].vs && fs == list[i].fs) {
-      if (spirv_no_discard(w[1], n[1] / 4, &f) && (out[1] = module_of(d, &f))) debugPrintf("[vk] lift_wind: %u lit pipelines without their own holes\n", ++lit);
-      else debugPrintf("[vk] *** lift_wind: lit shader left alone\n");
-      return;
-    }
-  uint64_t vs = 0;
-  for (int i = 0; i < count; i++) {
-    if (!list[i].vs || fs != list[i].fs || !((uint32_t)bp_lift_wind & list[i].bit)) continue;
-    if (!vs) vs = sum_of_code(w[0], n[0] / 4);
-    if (vs != list[i].vs) continue;
-    if (spirv_lift(w[0], n[0] / 4, w[1], n[1] / 4, list[i].t, list[i].o, &v, &f)) {
+  uint32_t t, o; const int found = spirv_find_wind(w[1], n[1] / 4, &t, &o);
+  if (!found) return;
+  static _Atomic uint32_t pairs, lit, left; spv_buf v, f; const VkPipelineDepthStencilStateCreateInfo *z = p->pDepthStencilState;
+  if (z && z->depthTestEnable && !z->depthWriteEnable && z->depthCompareOp == VK_COMPARE_OP_EQUAL) {
+    if (spirv_no_discard(w[1], n[1] / 4, &f) && (out[1] = module_of(d, &f))) { debugPrintf("[vk] lift_wind: %u lit pipelines without their own holes\n", ++lit); return; }
+  } else {
+    if (found != 2) return;
+    if (spirv_lift(w[0], n[0] / 4, w[1], n[1] / 4, t, o, &v, &f)) {
       out[0] = module_of(d, &v); out[1] = module_of(d, &f);
-      if (out[0] && out[1]) { debugPrintf("[vk] lift_wind: %u pairs, now %016lx + %016lx\n", ++pairs, vs, fs); return; }
+      if (out[0] && out[1]) { debugPrintf("[vk] lift_wind: %u pairs of shaders\n", ++pairs); return; }
       for (int k = 0; k < 2; k++) if (out[k]) { vkDestroyShaderModule(d, out[k], NULL); out[k] = VK_NULL_HANDLE; }
     }
-    debugPrintf("[vk] *** lift_wind: %u pairs left alone\n", ++failed);
-    return;
   }
+  debugPrintf("[vk] lift_wind: %u pipelines left alone\n", ++left);
 }
 /* The engine makes its pipelines one at a time; a batch is made one at a time as well then. */
 static VkResult VKAPI_CALL t_CreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *in, const VkAllocationCallbacks *a, VkPipeline *o) {
