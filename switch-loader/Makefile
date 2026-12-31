@@ -58,6 +58,11 @@ NROFLAGS := --nacp=$(OUTPUT).nacp --icon=$(TOPDIR)/icon.jpg
 all: $(OUTPUT).nro
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf: $(OFILES) nvk/libvulkan.a
+# after a compiler update every object is made again: island10's loader was a mix of two versions
+$(OFILES): compiler.txt
+compiler.txt: FORCE
+	@$(CC) --version | head -1 | cmp -s - $@ || $(CC) --version | head -1 > $@
+FORCE:
 nvk/libvulkan.a: $(NVK_SDK)/lib/libvulkan.a
 	@mkdir -p nvk && cp $< $@ && $(AR:ar=ranlib) $@
 -include $(OFILES:.o=.d)
