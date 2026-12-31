@@ -82,14 +82,6 @@ static void end_render_pass(void *device) {
 }
 
 /* ---- sound ---------------------------------------------------------------------------------- */
-/* sound_gap (sdt_audio_out.c): the mixing thread is told when FMOD::SystemI::update has ended. */
-static int (*fmod_update_orig)(void *);
-static int fmod_update(void *system) {
-  void sdt_audio_game_updated(u64);
-  const u64 t = armGetSystemTick(); const int r = fmod_update_orig(system);
-  sdt_audio_game_updated(armGetSystemTick() - t);
-  return r;
-}
 /* Long sounds (ambience loops, music) that PEAK's PC build decompresses when they load, 237 MB of them in a level, stay
  * compressed and are decoded while they play: Unity's own "compressed in memory" mode, chosen per clip. The limit leaves
  * out every voice line that BingBongMouth reads the samples of. Called in place of AudioClip::Transfer's last call, with
@@ -585,8 +577,6 @@ void patch_engine(void) {
   /* Baselib_Memory_SetPageStateEx(NoAccess): calls madvise(DONTNEED) immediately before mprotect(PROT_NONE). On Switch
    * madvise_fake zeroes the pages (1.7% of island UnityMain) right before mprotect unmaps and frees them. mov w0, #0. */
   patch_word(0x15d8cc4, 0x94130e7b, 0x52800000, "decommit madvise");
-  extern int bp_sound_gap, bp_bench_flip;
-  if (bp_sound_gap || bp_bench_flip) fmod_update_orig = (int (*)(void *))patch_function(0x19d54b8, 0xd10143ff, fmod_update, "sound update");
   if (bp_early_submit > 0) end_render_pass_orig = (void (*)(void *))patch_function(0x11aa63c, 0xd10203ff, end_render_pass, "early submit");
 #if MEMPROF
   void engine_mem_install(void (*)(uint32_t, void *)); engine_mem_install(patch_jump);

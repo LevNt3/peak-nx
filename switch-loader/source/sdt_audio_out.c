@@ -20,25 +20,13 @@
 #include "sdt_port.h"
 #include "util.h"
 
-#define NBUF 8                   /* the most; A.nbuf are used, 85 ms together */
-
-/* sound_gap = 1 (config.txt). The engine's sound update waits for a lock that FMOD holds while it mixes, 2 ms a frame. So the mixing
- * starts right after that update and fills the whole queue, instead of whenever a buffer gets free. It does not wait for the update when
- * less than 43 ms of sound are left, or when the game has not updated for 100 ms (loading). What is mixed stays the same. */
-int bp_sound_gap;
-static LEvent g_updated;
-static _Atomic u64 g_updated_at;
-static _Atomic u32 g_updates, g_fills; static _Atomic u64 g_update_ns, g_fill_ns, g_fill_worst, g_late;
-void sdt_audio_game_updated(u64 took_ticks) {
-  g_updates++; g_update_ns += armTicksToNs(took_ticks);
-  g_updated_at = armGetSystemTick(); leventSignal(&g_updated);
-}
+#define NBUF 4
 
 static struct {
   AudioDriver drv;
   AudioDriverWaveBuf wb[NBUF];
   uint8_t *pool;
-  int rate, channels, frames, bytes, nbuf;
+  int rate, channels, frames, bytes;
   void (*fill)(void *ud, uint8_t *stream, int len);
   void *ud;
   Thread thread;
@@ -51,24 +39,20 @@ static void out_main(void *arg) {
   static uint8_t audio_tls[BIONIC_TLS_SIZE] __attribute__((aligned(16)));
   install_bionic_tls(audio_tls);
   diag_set_name(NULL, "sdt-audio");
-  int started = 0, go = 0;                               /* go: after an update, until the queue is full */
+  int started = 0;
   while (A.run) {
     int i, free_n = 0, pick = -1;
     audrvUpdate(&A.drv);
-    for (i = 0; i < A.nbuf; i++) {
+    for (i = 0; i < NBUF; i++) {
       if (A.wb[i].state == AudioDriverWaveBufState_Free || A.wb[i].state == AudioDriverWaveBufState_Done) {
         if (pick < 0) pick = i;
         free_n++;
       }
     }
-    if (pick < 0) { if (go) { go = 0; leventClear(&g_updated); } audrenWaitFrame(); continue; }       /* all are waiting their turn */
-    if (started && free_n == A.nbuf) A.xruns++;          /* voice drained all buffers */
-    if (bp_sound_gap && started && !go && free_n * 2 <= A.nbuf && armTicksToNs(armGetSystemTick() - g_updated_at) < 100000000) { go = leventWait(&g_updated, 4000000); continue; }
-    if (bp_sound_gap && !go) g_late++;
-    const u64 t0 = armGetSystemTick();
+    if (pick < 0) { audrenWaitFrame(); continue; }       /* all four are waiting their turn */
+    if (started && free_n == NBUF) A.xruns++;            /* voice drained all buffers */
     uint8_t *p = A.pool + (size_t)pick * A.bytes;
     A.fill(A.ud, p, A.bytes);
-    { const u64 ns = armTicksToNs(armGetSystemTick() - t0); g_fills++; g_fill_ns += ns; if (ns > g_fill_worst) g_fill_worst = ns; }
     armDCacheFlush(p, A.bytes);
     memset(&A.wb[pick], 0, sizeof A.wb[pick]);
     A.wb[pick].data_raw = p; A.wb[pick].size = A.bytes; A.wb[pick].end_sample_offset = A.frames;
@@ -81,12 +65,6 @@ static void out_main(void *arg) {
 }
 
 int sdt_audio_out_xruns(void) { return A.xruns; }
-void sound_report(void) {                /* bench_flip.c */
-  const u32 u = g_updates, f = g_fills;
-  debugPrintf("[sound] %u updates of %.2f ms; %u buffers of %d frames mixed in %.2f ms each, worst %.1f, %u not after an update; dropouts so far %d\n",
-              u, u ? g_update_ns / 1e6 / u : 0, f, A.frames, f ? g_fill_ns / 1e6 / f : 0, g_fill_worst / 1e6, (unsigned)g_late, A.xruns);
-  g_updates = g_fills = 0; g_update_ns = g_fill_ns = g_fill_worst = g_late = 0;
-}
 
 /* 0 on success. `fill` is called on the output thread for `frames` S16 frames at a time. */
 int sdt_audio_out_start_ex(void (*fill)(void *, uint8_t *, int), void *ud, int rate, int channels, int frames) {
@@ -99,10 +77,9 @@ int sdt_audio_out_start_ex(void (*fill)(void *, uint8_t *, int), void *ud, int r
   if (rate <= 0) rate = 48000;
   if (channels != 1) channels = 2;
   if (frames <= 0) frames = 1024;
-  A.nbuf = frames <= 512 ? 8 : 4; leventInit(&g_updated, false, true);
   A.fill = fill; A.ud = ud; A.rate = rate; A.channels = channels;
   A.frames = frames; A.bytes = frames * channels * 2; A.xruns = 0;
-  const size_t pool_sz = ((size_t)A.bytes * A.nbuf + 0xfff) & ~(size_t)0xfff;
+  const size_t pool_sz = ((size_t)A.bytes * NBUF + 0xfff) & ~(size_t)0xfff;
   A.pool = memalign(AUDREN_MEMPOOL_ALIGNMENT, pool_sz);
   if (!A.pool) return -1;
   memset(A.pool, 0, pool_sz);
@@ -143,7 +120,7 @@ int sdt_audio_out_start_ex(void (*fill)(void *, uint8_t *, int), void *ud, int r
     if (R_FAILED(rc)) threadClose(&A.thread);
   }
   if (R_FAILED(rc)) { debugPrintf("[audio-out] thread: 0x%x\n", rc); A.run = 0; audrvClose(&A.drv); audrenExit(); free(A.pool); A.pool = NULL; return -1; }
-  debugPrintf("[fmod] [audio-out] renderer voice: %d Hz %d ch, %d frames a buffer, %d buffers\n", rate, channels, frames, A.nbuf);
+  debugPrintf("[fmod] [audio-out] renderer voice: %d Hz %d ch, %d frames a buffer, %d buffers\n", rate, channels, frames, NBUF);
   return 0;
 }
 

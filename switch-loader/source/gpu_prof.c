@@ -302,7 +302,7 @@ static void report(void) {                    /* main thread, every 300 frames; 
 void gpu_report(void) { if (!g_marks) report(); }
 void gpu_mark(const char *what) {          /* "" only starts over */
   g_marks = 1;
-  if (what && *what) { debugPrintf("[bench] == %s\n", what); report(); void bench_flip_part(void); bench_flip_part(); return; }
+  if (what && *what) { debugPrintf("[bench] == %s\n", what); report(); return; }
   for (int i = 0; i < CALLS; i++) { g_call[i].n = 0; g_call[i].ns = 0; g_call[i].worst = 0; }
   g_parts = g_splits = 0;
   g_kinds = 0; g_span = g_busy = 0; g_frames = 0; g_draws = 0; g_tris = 0; g_indirect = 0; g_dispatches = 0;

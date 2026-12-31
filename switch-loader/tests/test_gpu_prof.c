@@ -48,7 +48,6 @@ static PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice d, const char *n) { retur
 static char log_[1 << 16]; static size_t at_;
 int debugPrintf(char *f, ...) { va_list v; va_start(v, f); at_ += (size_t)vsnprintf(log_ + at_, sizeof log_ - at_, f, v); va_end(v); return 0; }
 #include "../source/gpu_prof.c"
-void bench_flip_part(void) { }
 
 static int bad;
 static void want(const char *what) { if (!strstr(log_, what)) { printf("MISSING: %s\n", what); bad = 1; } }
