@@ -456,17 +456,6 @@ void perf_loading(int on) {
   debugPrintf("[perf] %s (0x%x)\n", on ? "loading: CPU boost" : "playing", rc);
 }
 
-/* The engine leaves threads running, so nothing may be torn down under them: ask the system to end the title, which is
- * what a game does. Ryujinx answers that request and does nothing, so there the process ends itself. */
-extern u32 __nx_applet_exit_mode;
-void nx_quit(void) {
-  if (envGetOwnProcessHandle() != INVALID_HANDLE) {
-    __nx_applet_exit_mode = 1;
-    for (int i = 0; i < 8; i++) appletExit();      /* a counted service: the last one asks, and does not come back */
-  }
-  svcExitProcess();
-}
-
 int ret0(void) { return 0; }
 
 int retm1(void) { return -1; }

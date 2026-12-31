@@ -57,7 +57,7 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
   `lowwater=0` leaves out the second water plane under the sea.
   `haze=1` changes nothing you can see: it draws the heat haze at strength 0 again, to compare.
   `fade=0` takes the cross-fade off PEAK's level of detail groups, whose shaders do not show it anyway (see "What the offline scene
-  shows"; not yet in a build).
+  shows"). `check_install.py ... --start look` makes a `config.txt` to play with it.
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
   `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=0`.
   Words joined with `+` are switched on together: `fade=0+occlusion=1`.
@@ -269,7 +269,7 @@ measures every word in both views. Any button ends it. It covers the beach only:
   new frame, 420 s without a first one, or 20 minutes in all (`bench_limit = seconds` shortens that) end PEAK. It asks the system
   first; 10 s later the process ends itself. It cannot help when the Switch's own system hangs. Tried on the
   Switch with `bench_limit = 90`: PEAK ended after 92 s. The Switch then says "The software was closed because an error occurred"; it says
-  so after a benchmark that ends by itself too, so the guard is not the only cause. crash.log stays as it was. Cause not found yet.
+  so after a benchmark that ends by itself too. The guard was not the cause, see "The message after closing".
 - Without `ab` it measures only the plain picture: 24 parts, about 4 minutes on the island. With `gpu_profile = 2` the log also has the
   vertices and pixels each pass shades. `compare_runs.py` prints every pass of both views with them, to tell geometry from pixels.
 - `gpu_profile = 3` (`--start shaders`) also splits every pass by shader on one frame in 32: `[shader]` lines with the time, draws,
@@ -381,6 +381,15 @@ Done this way for island6 on 30 December 2026: one `replace-set` of four files, 
 viewer) hid `peak-nx-recomp.nro`. `make_candidate.py` therefore adds the same loader as `/switch/peak-nx-recomp/peak-nx-recomp.nro`, listed
 as "PEAK Recompiled". It finds the game in `/switch/peak-nx`, and the two loaders must always be of the same build:
 `--listed <sha256 on the card>` puts the copy into the swap.
+
+### The message after closing (31 December 2026, fix not run on Switch yet)
+
+Whenever PEAK closed by itself, the Switch said "The software was closed because an error occurred". Nothing had crashed: `nx_quit` ended the process
+without asking the system. It called `appletExit()` until the last one and expected that to ask. In libnx 4.12 (read from the
+code of `libnx.a`) that call only stores a function that asks, for libnx's own exit, which this loader never reaches because the
+engine's threads are still running. The next line was `svcExitProcess()`. Now `nx_quit.c` calls the stored function. If the system refuses, or nothing was stored, the
+process ends itself as before. A second thread that wants to quit waits 10 s, so that it does not cut the first one off.
+`switch-loader/tests/test_nx_quit.c` plays libnx on the PC: the old code fails it, the new one passes. That the message is gone has to be seen on a Switch.
 
 ### Pixel programs that do nothing (30 December 2026)
 

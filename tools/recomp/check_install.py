@@ -34,7 +34,8 @@ LISTED = "/switch/peak-nx-recomp/peak-nx-recomp.nro"     # the same loader where
 KEEP_FREE = 200 << 20       # besides the uploads: logs and caches
 ASIDE, CONFIG_BACKUP = ".replaced", ".pre-island"
 TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"}, 2: {"fps": "1", "gpu_profile": "1", "profile": "100"},
-        "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "fade=0 fade=0+occlusion=1 shadow=1024 lowwater=0"},       # plays by itself: IslandRoute.cs
+        "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "fade=0 fade=0+shadow=1024"},       # plays by itself: IslandRoute.cs
+        "look": {"fps": "1", "profile": "100", "render_test": "fade=0"},        # normal play, saves as always: a person looks at the picture without cross-fades
         "shaders": {"fps": "1", "gpu_profile": "3", "no_empty_fs": "1", "bench": "island"}}      # the same way without ab, but counts by shader (gpu_prof.c)
 DEFAULTS = "ab profile render_test shader_swap bench bench_limit skip_draws early_z trim_shaders no_empty_fs keep_zcull fps gpu_profile".split()    # absent: as shipped
 ROUTE = b"bench = island: the game plays by itself"       # in the loaders that know it (bp_config.c)
