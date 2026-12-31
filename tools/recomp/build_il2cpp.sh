@@ -53,7 +53,8 @@ for f in "$B"/*.dll "$B"/Facades/*.dll; do args+=("--allowed-assembly=$f"); done
   --include-link-xml="$W/android/Tools/AndroidNativeLink.xml" --rule-set=conservative \
   --dotnetruntime=il2cpp --dotnetprofile=unityaot-linux --platform=Android --use-editor-options
 
-"$D/il2cpp" --convert-to-cpp --directory="$W/linked" --generatedcppdir="$W/cpp" --data-folder="$W/data" \
+# Sorted: il2cpp keeps the given order of DLLs that rank the same, and a folder's order depends on the disk.
+"$D/il2cpp" --convert-to-cpp --assembly="$(printf '%s\n' "$W"/linked/*.dll | LC_ALL=C sort | paste -sd,)" --generatedcppdir="$W/cpp" --data-folder="$W/data" \
   --symbols-folder="$W/sym" --emit-null-checks --enable-array-bounds-check --dotnetprofile=unityaot-linux \
   --platform=Android --architecture=ARM64 --extra-types-file="$IL/il2cpp_default_extra_types.txt"
 
