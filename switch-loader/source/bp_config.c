@@ -60,7 +60,8 @@ void bp_config_load(void) {
     else if (!strcmp(key, "bench_limit")) { const int s = atoi(val); if (s >= 30 && s < bp_bench_limit) bp_bench_limit = s; }
     else if (!strcmp(key, "fps")) { if (atoi(val)) setenv("PEAKNX_FPS", "1", 1); }        /* RenderTuning.cs */
     else if (!strcmp(key, "render_test")) setenv("PEAKNX_RENDER", val, 1);                 /* RenderTuning.cs, class Trial */
-    else if (!strcmp(key, "ab")) { if (*val) setenv("PEAKNX_AB", val, 1); }               /* AbTest.cs */
+    else if (!strcmp(key, "far_mesh")) { extern int bp_far_mesh; if (atof(val) > 0) { bp_far_mesh = 1; setenv("PEAKNX_FARMESH", val, 1); } }   /* FarMesh.cs */
+    else if (!strcmp(key, "ab")) { extern int bp_far_mesh; if (*val) setenv("PEAKNX_AB", val, 1); if (strstr(val, "far_mesh=")) bp_far_mesh = 1; }               /* AbTest.cs */
     else if (!strcmp(key, "profile")) setenv("SDT_PROFILE", val, 1);                       /* sdt_prof.c: samples a second */
     else if (!strcmp(key, "skip_draws")) bp_skip_draws = atoi(val);
     else if (!strcmp(key, "gpu_profile")) { extern int bp_gpu_profile; bp_gpu_profile = atoi(val); extern int bp_gpu_probe; if (bp_gpu_profile == 4) { bp_gpu_profile = 1; bp_gpu_probe = 1; } }

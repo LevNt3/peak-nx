@@ -39,7 +39,7 @@ R=(); for f in stage/engine/UnityEngine*.dll stage/user/Platforms.dll "$B"/{msco
 csc() { dotnet editor/Editor/Data/DotNetSdkRoslyn/csc.dll -nologo -nostdlib -noconfig -target:library -optimize+ -langversion:latest -nowarn:0618,0649,8632 "$@"; }
 csc -unsafe+ -out:stage/user/PeakNx.Platform.dll "${R[@]}" -r:stage/user/Unity.InputSystem.dll -r:stage/user/UnityEngine.UI.dll \
   -r:stage/user/Unity.RenderPipelines.Universal.Runtime.dll -r:stage/user/Unity.RenderPipelines.Core.Runtime.dll -r:stage/user/Unity.RenderPipelines.GPUDriven.Runtime.dll \
-  "$T"/platform/{OfflinePlatform,ConsolePad,LevelSwitch,LightMap,RenderTuning,AbTest,IslandRoute,ScanIndex,Textures}.cs
+  "$T"/platform/{OfflinePlatform,ConsolePad,LevelSwitch,LightMap,RenderTuning,FarMesh,AbTest,IslandRoute,ScanIndex,Textures}.cs
 dotnet build -v q --nologo "$T/platform/Patcher.csproj"
 dotnet patcher/bin/Patcher.dll stage/user stage/engine "$B" "$B/Facades"
 if [ "${PLAYTEST:-0}" = 1 ]; then

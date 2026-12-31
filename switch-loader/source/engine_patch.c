@@ -98,6 +98,26 @@ __asm__(".text\n.align 2\n.global clip_align\nclip_align:\n"
         "stp x29, x30, [sp, #-16]!\nadrp x16, clip_align_orig\nldr x16, [x16, :lo12:clip_align_orig]\nblr x16\n"
         "mov x0, x20\nbl clip_loaded\nldp x29, x30, [sp], #16\nret\n");
 
+/* ---- meshes --------------------------------------------------------------------------------- */
+/* far_mesh (config.txt). Unity drops its own copy of a mesh once the GPU has it, unless PEAK marked the mesh as readable. Those of a size worth
+ * thinning out keep it until FarMesh.cs has looked at them, a moment later. Called in place of Mesh::AwakeFromLoad's Mesh::UploadMeshData;
+ * main thread only, like the question below. */
+int bp_far_mesh;
+static struct { int id[2048]; uint32_t n; } g_kept;
+static void mesh_upload(char *mesh, int drop) {
+  if ((drop & 1) && bp_far_mesh) {
+    const char *shared = *(char **)(mesh + 40);
+    const uint64_t triangles = *(uint64_t *)(shared + 176) / (*(int *)(shared + 192) == 1 ? 12 : 6);
+    if (triangles >= 100 && triangles <= 10000 && g_kept.n < sizeof g_kept.id / 4) { g_kept.id[g_kept.n++] = *(int *)(mesh + 8); mesh[129] = 1; drop = 0; }
+  }
+  ((void (*)(void *, int))ENGINE(0x149c500))(mesh, drop);
+}
+/* DllImport("peaknx"): was this mesh (by instance id, never used twice) kept only for us? Asked once a mesh. */
+int peaknx_mesh_kept(int id) {
+  for (uint32_t i = 0; i < g_kept.n; i++) if (g_kept.id[i] == id) { g_kept.id[i] = g_kept.id[--g_kept.n]; return 1; }
+  return 0;
+}
+
 /* ---- shaders -------------------------------------------------------------------------------- */
 /* Unity keeps the code of every shader variant in memory until that variant is first used: 256 MB in a level, half of it
  * the level bundle's copies of shaders the game already has. Here equal variants are kept once, packed in groups (they
@@ -559,6 +579,7 @@ void patch_engine(void) {
   patch_word(0xbce46c, 0xd10083ff, 0xd65f03c0, "quit");               /* AndroidAccessibilityManager::Cleanup, of none: ret */
   clip_align_orig = (void (*)(void *))ENGINE(0xa8d31c);
   patch_call(0xc968a4, 0xa8d31c, clip_align, "audio clips");
+  if (bp_far_mesh) patch_call(0x149c704, 0x149c500, mesh_upload, "far meshes");
   patch_call(0x943a00, 0x97dabc, subprogram_ctor, "shader variants");
   patch_call(0x943e6c, 0x97dabc, subprogram_ctor, "shader variants");
   patch_call(0x97ff50, 0x97e470, subprogram_compile, "shader variants");

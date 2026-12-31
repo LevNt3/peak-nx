@@ -37,8 +37,10 @@ TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"},
         "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "fade=1"},       # plays by itself: IslandRoute.cs
         "look": {"fps": "1", "profile": "100", "render_test": "fade=1"},        # normal play, saves as always: with PEAK's cross-fades, which are off by default
         "pictures": {"bench": "pictures", "ab": "fade=1"},     # flies the same way with and without it and keeps every frame (IslandRoute.cs)
+        # The later run for far_mesh and lift_wind: measured, then filmed, each with one start without lift_wind and one with it.
+        **{f"far-{w}{n}": {**b, "ab": "far_mesh=1", **({"lift_wind": "1"} if n else {})} for w, b in (("speed", {"fps": "1", "gpu_profile": "1", "bench": "island"}), ("look", {"bench": "pictures"})) for n in (0, 1)},
         "shaders": {"fps": "1", "gpu_profile": "3", "no_empty_fs": "1", "bench": "island"}}      # the same way without ab, but counts by shader (gpu_prof.c)
-DEFAULTS = "ab profile render_test shader_swap bench bench_limit skip_draws early_z trim_shaders no_empty_fs lift_wind early_submit spare_blocks keep_zcull fps gpu_profile".split()    # absent: as shipped
+DEFAULTS = "ab profile render_test shader_swap bench bench_limit skip_draws early_z trim_shaders no_empty_fs lift_wind far_mesh early_submit spare_blocks keep_zcull fps gpu_profile".split()    # absent: as shipped
 ROUTE = b"bench = island: the game plays by itself"       # in the loaders that know it (bp_config.c)
 GUARD = b"[guard] the benchmark is ended: "                # in the loaders that close PEAK when that benchmark hangs (bench_guard.c)
 _sums = {}
@@ -275,7 +277,7 @@ def say(steps):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path); ap.add_argument("--ask", action="store_true"); ap.add_argument("--card", type=Path); ap.add_argument("--rollback", action="store_true")
-    ap.add_argument("--config", type=Path); ap.add_argument("--start", type=lambda x: int(x) if x.isdigit() else x, choices=TEST, default=1, help="1: ab while a person plays; 2: without ab; route: bench = island; shaders: the same, which shader costs what"); ap.add_argument("--out", type=Path)
+    ap.add_argument("--config", type=Path); ap.add_argument("--start", type=lambda x: int(x) if x.isdigit() else x, choices=TEST, default=1, help="1: ab while a person plays; 2: without ab; route: bench = island; shaders: the same, which shader costs what; far-speed0/1, far-look0/1: far_mesh measured and filmed, without and with lift_wind"); ap.add_argument("--out", type=Path)
     ap.add_argument("--config-backup", default=CONFIG_BACKUP, metavar="SUFFIX", help="if config.txt.pre-island is taken (default: %(default)s)")
     a = ap.parse_args()
     if not re.fullmatch(r"\.[\w-]+", a.config_backup) or a.config_backup in (".new", ".old", ASIDE): ap.error("--config-backup: a suffix like .pre-island2")
@@ -284,8 +286,10 @@ def main():
     stop = lambda what, bad: (print(f"STOP: {what}"), [print("  -", b) for b in bad], sys.exit(1))
     if a.ask: return print(json.dumps(questions(items), indent=1))
     if a.config:
-        if a.start in ("route", "shaders") and ROUTE not in (a.folder / NRO[1:]).read_bytes(): stop("config.txt", ["this loader does not know bench = island: PEAK would run the old benchmark, and save"])
-        if a.start == "pictures" and b"[config] bench = pictures" not in (a.folder / NRO[1:]).read_bytes(): stop("config.txt", ["this loader does not know bench = pictures: PEAK would be played, and save"])
+        bench, nro = TEST[a.start].get("bench"), (a.folder / NRO[1:]).read_bytes()
+        if "far_mesh=1" == TEST[a.start].get("ab") and b"PEAKNX_FARMESH" not in nro: stop("config.txt", ["this loader does not know far_mesh"])
+        if bench == "island" and ROUTE not in nro: stop("config.txt", ["this loader does not know bench = island: PEAK would run the old benchmark, and save"])
+        if bench == "pictures" and b"[config] bench = pictures" not in nro: stop("config.txt", ["this loader does not know bench = pictures: PEAK would be played, and save"])
         text = config_for(a.config.read_text(), a.start); bad = check_config(text, a.start)
         if bad: stop("config.txt", bad)
         if a.out:

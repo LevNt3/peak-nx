@@ -100,6 +100,8 @@ class Config(unittest.TestCase):
         self.assertEqual(c.settings(c.config_for(route, "shaders")).get("ab"), None)
         look = c.settings(c.config_for(route, "look")); self.assertEqual(look["render_test"], "fade=1")
         self.assertFalse({"bench", "ab", "gpu_profile"} & set(look), "a person plays and the game saves")
+        far = [c.settings(c.config_for(self.OLD, n)) for n in ("far-speed0", "far-speed1", "far-look0", "far-look1")]
+        self.assertEqual([(s["bench"], s["ab"], s.get("lift_wind")) for s in far], [(b, "far_mesh=1", w) for b in ("island", "pictures") for w in (None, "1")])
         self.assertNotIn("bench_limit", c.settings(c.config_for(route + "bench_limit = 60\n", 1)))
 
     def test_the_old_one_is_refused(self):

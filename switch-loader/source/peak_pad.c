@@ -107,11 +107,16 @@ void peaknx_loading(int on) { perf_loading(on); }
 /* benchmark (PlayTest.cs): report what was drawn since the last mark */
 void peaknx_mark(const char *what) { void gpu_mark(const char *); gpu_mark(what); appletSetAutoSleepDisabled(true); }
 
+int peaknx_mesh_kept(int id);                                        /* engine_patch.c */
+int peaknx_simplify(const float *, const float *, int, const uint32_t *, int, float, float, uint32_t *);      /* far_mesh.cpp */
+
 /* dlsym for DllImport("peaknx") */
 void *peak_native_dlsym(const char *name) {
   if (!strcmp(name, "peaknx_pad")) return (void *)peaknx_pad;
   if (!strcmp(name, "peaknx_rumble")) return (void *)peaknx_rumble;
   if (!strcmp(name, "peaknx_mark")) return (void *)peaknx_mark;
   if (!strcmp(name, "peaknx_loading")) return (void *)peaknx_loading;
+  if (!strcmp(name, "peaknx_mesh_kept")) return (void *)peaknx_mesh_kept;
+  if (!strcmp(name, "peaknx_simplify")) return (void *)peaknx_simplify;
   return NULL;
 }

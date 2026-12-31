@@ -47,7 +47,7 @@ namespace UnityEngine
         }
         internal static void Frame(params MonoBehaviour[] all)
         {
-            Time.frameCount++; Time.realtimeSinceStartup += 0.05f;
+            Time.frameCount++; Time.realtimeSinceStartup += 0.05f; Time.time += Time.captureDeltaTime > 0 ? Time.captureDeltaTime : 0.05f;
             foreach (var b in all) b.Send("Update");
             foreach (var b in all) foreach (var s in b.routines.ToArray()) Step(s);
             foreach (var b in all) b.Send("LateUpdate");
@@ -71,10 +71,10 @@ namespace UnityEngine
     public static class Mathf
     {
         public static float Abs(float a) => MathF.Abs(a); public static float Sqrt(float a) => MathF.Sqrt(a); public static float Max(float a, float b) => MathF.Max(a, b);
-        public static int RoundToInt(float a) => (int)MathF.Round(a);
+        public static int RoundToInt(float a) => (int)MathF.Round(a); public static float Min(float a, float b) => MathF.Min(a, b); public static float Ceil(float a) => MathF.Ceiling(a);
     }
     public static class Application { public static void Quit() { } }
-    public static class Time { public static int frameCount; public static float realtimeSinceStartup, captureDeltaTime; }
+    public static class Time { public static int frameCount; public static float realtimeSinceStartup, captureDeltaTime, time; }
     public static class Screen { public static int width = 1280, height = 720; }
     public static class Debug { internal static readonly List<string> Lines = new List<string>(); public static void Log(object o) => Lines.Add(o + ""); }
     public static class QualitySettings { public static float lodBias = 0.85f; }
@@ -145,3 +145,4 @@ namespace UnityEngine.Rendering.Universal
         public UpscalingFilterSelection upscalingFilter;
     }
 }
+namespace PeakNx { static class FarMesh { internal static float Pixels; internal static int Built; internal static void Read() { } internal static void Keep() { } internal static void Build() => Built++; } }   // FarMesh.cs needs the real engine

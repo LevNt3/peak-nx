@@ -154,6 +154,7 @@ namespace PeakNx
                 case "small" when n >= 0 && n <= 5: return Set(() => urp.smallMeshScreenPercentage, v => urp.smallMeshScreenPercentage = v, n);
                 case "cascades" when n >= 1 && n <= 4: return Set(() => urp.shadowCascadeCount, v => urp.shadowCascadeCount = v, (int)n);
                 case "shadow" when n >= 512 && n <= 2048: return Set(() => urp.mainLightShadowmapResolution, v => RenderTuning.ShadowMap(urp, v), (int)n);
+                case "far_mesh" when n > 0 && n <= 8: return Set(() => FarMesh.Pixels, v => { FarMesh.Pixels = v; FarMesh.Keep(); }, n);
                 default: return null;
             }
         }

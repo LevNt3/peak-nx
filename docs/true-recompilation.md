@@ -62,9 +62,11 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
   Builds up to island10 have it on by default instead and need the line `render_test = fade=0`, which later builds accept too.
 - `lift_wind = 1` — the wind of the foliage is worked out per vertex instead of per pixel (`spirv_lift.h`): about 8 ms less GPU time at the mountain.
   Off by default, because the picture is not bit for bit the same.
+- `far_mesh = 1` — things far away are drawn with fewer triangles, moved by at most about that many pixels of a 720p picture (see "Simplified far
+  meshes"). Off by default: not run on a Switch yet. 2 is visibly too much.
 - `early_submit = 0`, `spare_blocks = 0` — turn off two savings that are on by default and change nothing in the picture (see "Frame pacing").
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
-  `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=1`.
+  `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=1`, `far_mesh=1`.
   Words joined with `+` are switched on together: `fade=1+occlusion=1`. To compare the cross-fade: `ab = fade=1` (up to island10: `ab = fade=0`).
   A word whose name is also in `render_test`, or that is on already, is left out, with a line in the log.
 - `no_empty_fs = 1` — depth-only passes without a pixel program where it does nothing (see "Pixel programs that do nothing").
@@ -73,7 +75,7 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `bench = island` — the game measures the island by itself and closes, about 10 minutes (see "Island pass"). It saves nothing. Take
   the line out again to play.
 - `bench = pictures` with `ab = fade=1` — for looking instead of measuring: the camera flies the same way without the word, with it and
-  without it again, and the game keeps every frame in `files/pictures/` (JPEGs one after another, each after its length in 4 bytes). Saves nothing either.
+  without it again (same spot and same time on the game's clock in every start, so films of two starts can be compared too), and the game keeps every frame in `files/pictures/` (JPEGs one after another, each after its length in 4 bytes). Saves nothing either.
 
 ## Changes to the game
 
@@ -387,7 +389,19 @@ lit pass it is 580 draws with 371 k (32 %), but which ones is known only after t
 draws where something else is visible. The lit pass takes 16.8 ms, so even if all of it were vertex work the most to gain is about 3.3 ms, and asking the GPU before each
 of 662 draws would cost an estimated 2 to 3 ms (NVK does it with a copy each time). It would also need the results copied inside a render pass, which Vulkan does not allow.
 Splitting the big draws needs culling of single objects, which is what Unity's occlusion does and what was slower. Fewer triangles far away
-("Simplified far meshes") is the better lead.
+(next) is the better lead.
+
+**Simplified far meshes** (`far_mesh`, 31 Dec, built and tested on a PC, not on a Switch). While a level loads, `FarMesh.cs` makes coarser triangle lists from the user's
+own meshes with meshoptimizer (`switch-loader/source/far_mesh.cpp`) and adds them to the same mesh as Unity 6 "Mesh LOD"; the engine picks one by size on screen.
+Vertices never change, and meshes used by a collider are left alone. Only meshes that a level has at least 40 of are worth the loading time.
+
+- Checked against the costs measured per shader: at 1 pixel about 3.3 to 3.9 ms less GPU time in prepass and lit pass at the mountain, at 0.5 pixel 2.4 to 2.8 ms.
+  The earlier estimate of 6 to 7 ms was too high. Expected per frame: about 3 to 3.8 ms on the defaults, about 1.5 to 2.2 ms on top of `lift_wind`.
+- Memory: 1.7 MB more in Level_144 (148 meshes), and for a moment while loading up to about 22 MB. Loading: 1.1 s on the laptop, an estimated 4 to 5 s on the Switch.
+- Pictures from Unity's own Linux player, clock stopped, seven places on a walk towards the mountain: without `far_mesh` two pictures are identical. With 1 pixel the engine
+  draws 20 % fewer triangles over all passes and 0.01 to 0.08 % of the pixels change by more than a tenth; no holes seen between rocks. What can be found: very distant ropes, thinner than
+  a pixel, show as a dotted line. With 2 pixels (29 % fewer) they become clear brown streaks. The change from one list to the next while walking was not judged.
+- `check_install.py --start far-speed0`, `far-speed1`, `far-look0`, `far-look1` make the settings for one comparison: measured and filmed, without and with `lift_wind`.
 
 **Zcull** already works in the prepass and not in the lit pass, which loads its depth. `keep_zcull = 1` forces it on there from the loader: at most 1 ms, inside the noise.
 

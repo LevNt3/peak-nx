@@ -36,6 +36,7 @@ namespace PeakNx
             DontDestroyOnLoad(g);
             CountDecals();
             Trial.Read();
+            FarMesh.Read();
             g.AddComponent<RenderTuning>();
             if (Environment.GetEnvironmentVariable("PEAKNX_FPS") != null) g.AddComponent<FpsCounter>();
             if (Environment.GetEnvironmentVariable("PEAKNX_AB") != null && !IslandRoute.On) g.AddComponent<AbTest>();
@@ -49,7 +50,7 @@ namespace PeakNx
             if (scary != null) scary.SetActive(true);
             if (haze != null) haze.SetActive(true);
         }
-        static void OnSceneLoaded(Scene s, LoadSceneMode m) { SyncDecals(); StaticMotion(); if (Trial.NoFade) NoFade(); if (Trial.NoLowWater) NoLowWater(); }
+        static void OnSceneLoaded(Scene s, LoadSceneMode m) { SyncDecals(); StaticMotion(); if (Trial.NoFade) NoFade(); if (Trial.NoLowWater) NoLowWater(); FarMesh.Build(); }
 
         // A material whose motion vector pass is switched on is drawn in that pass even when the object stands still. Unity's
         // editor therefore switches it off in all of its own materials ("regressing MV perf", MaterialPostprocessor.cs);
@@ -144,6 +145,7 @@ namespace PeakNx
             }
             if (decal != null && (decals >= 0 ? decal.isActive != decals > 0 : Time.frameCount % 30 == 0)) SyncDecals();
             Trial.Keep();
+            FarMesh.Keep();
         }
 
         // After the game has set its values for this frame.

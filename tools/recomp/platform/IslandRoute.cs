@@ -2,7 +2,8 @@
 // The game starts an offline run by itself, always on the same level, and looks from the beach at the mountain and out to sea
 // in turn. Camera and sun stand still, AbTest measures. Any button ends it, the game closes afterwards, and nothing is saved.
 // bench = pictures, with ab = <words>: instead of measuring, the camera flies the same way without, with and again without each word,
-// and the game keeps every frame. The third flight shows what differs anyway (waves, wind).
+// and the game keeps every frame. The third flight shows what differs anyway (waves, wind). Every flight begins at a round time of the
+// game's clock, so the same flight of another start, with other settings in config.txt, has the same waves and wind.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -64,6 +65,7 @@ namespace PeakNx
         static IEnumerator Film(IIsland island, List<string> words)
         {
             var view = Views[0];
+            float slot = 0;
             foreach (var word in words)
                 foreach (var f in Flights)
                 {
@@ -74,6 +76,8 @@ namespace PeakNx
                     {
                         if (part == 1 && !AbTest.Switch(word)) { Debug.Log("[peak-nx] pictures: \"" + word + "\" changes nothing"); break; }
                         string file = f.name + "." + part + "." + (part == 1 ? word.Replace("=", "").Replace("+", "-") : "plain");
+                        slot = Slot(slot);
+                        yield return Clock(slot);
                         Time.captureDeltaTime = 1f / Rate;
                         island.Fly(f.heading, 0);
                         for (int i = 0; i < 30; i++) yield return null;
@@ -90,6 +94,19 @@ namespace PeakNx
                     }
                 }
         }
+
+        // Lets the game's clock run up to the next flight's time: 300 s after the start of the game for the first, then every 30 s.
+        // shortcut: if a start needs more than 300 s to the beach the first is at 600; the log says which it was.
+        static IEnumerator Clock(float slot)
+        {
+            while (slot - Time.time > 0.0001f)
+            {
+                Time.captureDeltaTime = Mathf.Min(0.2f, slot - Time.time);
+                yield return null;
+            }
+            Debug.Log("[peak-nx] pictures: the clock is at " + Time.time);
+        }
+        static float Slot(float last) => last == 0 ? 300 * Mathf.Ceil(Time.time / 300) : last + 30 * Mathf.Max(1, Mathf.Ceil((Time.time - last) / 30));
 
         // Call every frame. True: it has to end now, and everything has been put back; stop the coroutine and close the game.
         public static bool Ended(IIsland island, bool button)

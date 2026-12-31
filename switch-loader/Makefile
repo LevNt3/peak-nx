@@ -41,10 +41,11 @@ LIBS    := -lSDL2 -lopus -Wl,--start-group nvk/libvulkan.a $(NVK_SDK)/lib/libmes
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 export OUTPUT   := $(CURDIR)/$(TARGET)
 export TOPDIR   := $(CURDIR)
-export VPATH    := $(CURDIR)/source
+export VPATH    := $(CURDIR)/source $(CURDIR)/third_party/meshoptimizer
 export DEPSDIR  := $(CURDIR)/$(BUILD)
 export LD       := $(CXX)
-export OFILES   := $(patsubst %.c,%.o,$(notdir $(wildcard source/*.c))) $(patsubst %.s,%.o,$(notdir $(wildcard source/*.s)))
+export OFILES   := $(patsubst %.c,%.o,$(notdir $(wildcard source/*.c))) $(patsubst %.s,%.o,$(notdir $(wildcard source/*.s))) \
+                   $(patsubst %.cpp,%.o,$(notdir $(wildcard source/*.cpp third_party/meshoptimizer/*.cpp)))
 export INCLUDE  := -I$(CURDIR)/source -I$(NVK_SDK)/include -I$(PORTROOT)/include -I$(PORTROOT)/include/SDL2 -I$(LIBNX)/include
 export LIBPATHS := -L$(PORTROOT)/lib -L$(LIBNX)/lib
 .PHONY: all clean

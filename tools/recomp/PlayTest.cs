@@ -17,11 +17,12 @@ public class PlayTest : MonoBehaviour {
   void End(){ ending=true; StopAllCoroutines(); st=default; StartCoroutine(Close()); }
   IEnumerator Close(){ yield return new WaitForSecondsRealtime(2); L("DONE"); Application.Quit(); }
   class Isle : PeakNx.IIsland {
+    static readonly Vector3 Spot=new(16.2f,3.4f,-373.9f);     // on the beach of Level_144, where the player wakes up: the same place in every start
     const float Hour=10; CameraOverride cam; Vector3? at; static Character Me=>Character.localCharacter;
     public bool Ready=>Me&&!LoadingScreenHandler.loading&&MainCamera.instance&&DayNightManager.instance&&Problem==null&&Me.data.passedOutOnTheBeach<=0&&!Me.data.passedOut&&Me.data.isGrounded;
     public string Problem=>!Photon.Pun.PhotonNetwork.OfflineMode||Photon.Pun.PhotonNetwork.PlayerList.Length>1?"not alone and offline":!Me?"no player":Me.data.dead||Me.data.fullyPassedOut?"the player is down":null;
     public void Face(float yaw,float pitch){ if(Me) Me.data.lookValues=new Vector2(yaw,pitch); }
-    public void Hold(float yaw,float pitch){ var c=MainCamera.instance.transform; at??=c.position; if(!cam) cam=new GameObject("PeakNx.View").AddComponent<CameraOverride>();
+    public void Hold(float yaw,float pitch){ var c=MainCamera.instance.transform; if(at==null){ at=Vector3.Distance(c.position,Spot)<5?Spot:c.position; L($"the player's view is at {c.position}, the camera at {at}"); } if(!cam) cam=new GameObject("PeakNx.View").AddComponent<CameraOverride>();
       cam.fov=c.GetComponent<Camera>().fieldOfView; cam.transform.SetPositionAndRotation(at.Value,Quaternion.Euler(-pitch,yaw,0)); cam.DoOverride(); Keep(); }
     public void Keep(){ if(cam&&DayNightManager.instance) DayNightManager.instance.timeOfDay=Hour; }
     // Above everything within 5 m of the way, smoothed: the same way every time, and never inside a rock.
