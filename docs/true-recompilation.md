@@ -229,7 +229,8 @@ fine for it: "supports indirect" there only means a shader without tessellation.
 
 PEAK gains nothing from the fade: of about 41,600 uses of a material in those groups all but 120 (`URP/Lit`) have a shader without one.
 `render_test = fade=0` (or `ab = fade=0`) takes the animated cross-fade off these groups. Off by default. Measured on 31 December (see
-"Third run"): 663 draws a pass, as predicted, and 7.5 ms less a frame at the mountain. With `occlusion=1` it is slower. Not yet judged by eye: the levels may switch a little differently: now both may be drawn for a moment, then it is one step.
+"Third run"): 663 draws a pass, as predicted, and 7.5 ms less a frame at the mountain. With `occlusion=1` it is slower. The levels switch in one step
+instead of being drawn both for a moment; no difference was found in pictures of two flights (see "Pictures" below).
 
 **Simplified far meshes** (prototype, nothing in the game changed). Unity 6 can keep coarser index lists inside a mesh ("Mesh LOD"); the
 engine in this port supports it and PEAK does not use it. Lists that use only existing vertices, so that UVs, normals and materials
@@ -315,7 +316,16 @@ Third run (31 Dec, island8, stock handheld clocks, same spot, `gpu_profile = 1`)
 | `lowwater=0` | within the noise | within the noise | -0.8 ms | -1.1 ms | small gain at the sea |
 
 Noise (9 of 10 parts without a switch): frame 1.4 ms and GPU 2.0 ms at the mountain, 0.5 and 0.4 ms at the sea. `fade=0` saves CPU time: the GPU does
-the same work, and with 72 ms it is then almost the limit. `fade=0+shadow=1024` was not measured.
+the same work, and with 72 ms it is then almost the limit.
+
+Fifth run (31 Dec, island10, same clocks and spot): finished, 40 of 40 parts; mountain without a switch 12.0 fps (83.4 ms, GPU 70.8 ms), sea 24.1 fps.
+`fade=0` again saves 7.9 ms at the mountain (83.3 to 75.5 ms, 13.2 fps). `fade=0+shadow=1024` saves 10.9 ms (83.4 to 72.7 ms, **13.8 fps**; GPU -5.2 ms):
+together they gain more than each alone. At the sea neither changes the frame time beyond the noise (0.9 ms).
+
+Pictures (31 Dec, island10, `bench = pictures`, `ab = fade=0`): 60 m towards the mountain and 35 m along the beach, 190 frames with the fade, without and
+with it again. By the scene data about 400 objects in view change their level of detail on the way, the largest over 300 pixels high. Outside of smoke, fire,
+sky and interface the flight without the fade has 25 sudden changes of a 16 x 16 block, the two normal ones 27 and 22. Looked at in detail at the
+largest switches: only leaves in the wind and clouds differ. Seen on one beach at one time of day; other biomes were not looked at.
 
 Fourth run (31 Dec, `gpu_profile = 3`, `no_empty_fs = 1`): finished. What the shader lines say (times of shaders overlap, so they only
 give the order; names come from the length of the program, so a few are guesses):
@@ -384,14 +394,15 @@ viewer) hid `peak-nx-recomp.nro`. `make_candidate.py` therefore adds the same lo
 as "PEAK Recompiled". It finds the game in `/switch/peak-nx`, and the two loaders must always be of the same build:
 `--listed <sha256 on the card>` puts the copy into the swap.
 
-### The message after closing (31 December 2026, fix not run on Switch yet)
+### The message after closing (31 December 2026)
 
 Whenever PEAK closed by itself, the Switch said "The software was closed because an error occurred". Nothing had crashed: `nx_quit` ended the process
 without asking the system. It called `appletExit()` until the last one and expected that to ask. In libnx 4.12 (read from the
 code of `libnx.a`) that call only stores a function that asks, for libnx's own exit, which this loader never reaches because the
 engine's threads are still running. The next line was `svcExitProcess()`. Now `nx_quit.c` calls the stored function. If the system refuses, or nothing was stored, the
 process ends itself as before. A second thread that wants to quit waits 10 s, so that it does not cut the first one off.
-`switch-loader/tests/test_nx_quit.c` plays libnx on the PC: the old code fails it, the new one passes. That the message is gone has to be seen on a Switch.
+`switch-loader/tests/test_nx_quit.c` plays libnx on the PC: the old code fails it, the new one passes. On the Switch (island10) PEAK then
+closed by itself straight to HOME, without the message. The game's own Quit button makes the same call (`Application.Quit`); it was not pressed.
 
 ### Pixel programs that do nothing (30 December 2026)
 
