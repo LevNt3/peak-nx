@@ -331,7 +331,11 @@ largest switches: only leaves in the wind and clouds differ. Seen on one beach a
 Check of the new default (31 Dec, island10, `render_test = fade=0` in `config.txt`, `bench = island` without `ab`): the setting is read before the first
 scene and takes the fade off 1,410, 83 and 11,671 groups as the scenes load. 13.0 fps at the mountain (76.8 ms, 664 draws in the prepass and in the lit pass),
 23.6 fps towards the sea. The first of the 12 parts at the mountain took 87.0 ms, the others 74.6 to 77.3 ms. PEAK closed to HOME by itself.
-Not run on the Switch yet: a build with the fade off without that line.
+
+Sixth run (31 Dec, island11 = commit edaa459, the first package built on another computer; no `render_test` line, `ab = fade=1`, same clocks and spot):
+finished. The fade is off by itself, again 1,410, 83 and 11,671 groups. Mountain 13.0 fps (77.0 ms, 12 parts of 74.8 to 86.7 ms), with `fade=1` 12.1 fps
+(82.9 ms, 4 parts); sea 23.9 fps (41.9 ms), with `fade=1` 24.4 fps (40.9 ms). So the default saves 5.9 ms at the mountain; the 1.0 ms it loses at the sea is close to the noise.
+The loader, now compiled with GCC 16.2.0 only, closed PEAK to HOME without an error message, and the saves stayed the same.
 
 Fourth run (31 Dec, `gpu_profile = 3`, `no_empty_fs = 1`): finished. What the shader lines say (times of shaders overlap, so they only
 give the order; names come from the length of the program, so a few are guesses):
