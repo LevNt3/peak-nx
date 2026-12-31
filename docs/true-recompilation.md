@@ -328,6 +328,11 @@ with it again. By the scene data about 400 objects in view change their level of
 sky and interface the flight without the fade has 25 sudden changes of a 16 x 16 block, the two normal ones 27 and 22. Looked at in detail at the
 largest switches: only leaves in the wind and clouds differ. Seen on one beach at one time of day; other biomes were not looked at.
 
+Check of the new default (31 Dec, island10, `render_test = fade=0` in `config.txt`, `bench = island` without `ab`): the setting is read before the first
+scene and takes the fade off 1,410, 83 and 11,671 groups as the scenes load. 13.0 fps at the mountain (76.8 ms, 664 draws in the prepass and in the lit pass),
+23.6 fps towards the sea. The first of the 12 parts at the mountain took 87.0 ms, the others 74.6 to 77.3 ms. PEAK closed to HOME by itself.
+Not run on the Switch yet: a build with the fade off without that line.
+
 Fourth run (31 Dec, `gpu_profile = 3`, `no_empty_fs = 1`): finished. What the shader lines say (times of shaders overlap, so they only
 give the order; names come from the length of the program, so a few are guesses):
 
