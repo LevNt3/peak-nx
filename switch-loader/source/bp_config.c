@@ -69,6 +69,8 @@ void bp_config_load(void) {
     else if (!strcmp(key, "no_empty_fs")) { extern int bp_no_empty_fs; bp_no_empty_fs = atoi(val); }
     else if (!strcmp(key, "shader_swap")) { extern int bp_shader_swap; bp_shader_swap = atoi(val); }
     else if (!strcmp(key, "lift_wind")) { extern int bp_lift_wind; bp_lift_wind = atoi(val); }
+    else if (!strcmp(key, "sound_gap")) { extern int bp_sound_gap; bp_sound_gap = atoi(val); }             /* sdt_audio_out.c */
+    else if (!strcmp(key, "bench_flip")) { extern int bp_bench_flip; bp_bench_flip = atoi(val); }         /* bench_flip.c */
     else if (!strcmp(key, "spare_blocks")) { extern int bp_spare_blocks; bp_spare_blocks = atoi(val); }     /* oc_spare.h */
     else if (!strcmp(key, "early_submit")) { extern int bp_early_submit; bp_early_submit = atoi(val); }     /* engine_patch.c */
     else if (!strcmp(key, "keep_zcull")) { extern int bp_keep_zcull; bp_keep_zcull = atoi(val); }

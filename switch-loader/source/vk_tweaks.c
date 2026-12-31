@@ -205,6 +205,15 @@ static void lifted(VkDevice d, const VkGraphicsPipelineCreateInfo *p, VkShaderMo
   debugPrintf("[vk] lift_wind: %u pipelines left alone\n", ++left);
 }
 /* The engine makes its pipelines one at a time; a batch is made one at a time as well then. */
+/* bench_flip: a pipeline with lift_wind also exists without, and which one is used changes between two frames */
+extern int bp_bench_flip; extern _Atomic int bench_flip_lift;
+static struct { VkPipeline lifted, plain; } g_flip[256];
+static _Atomic uint32_t g_flips; static Mutex g_flip_lk; static _Atomic int g_flip_plain; static __thread int t_plain;
+void vk_tweaks_frame(void) { if (bp_bench_flip) g_flip_plain = !bench_flip_lift; }
+static void VKAPI_CALL t_BindPipeline(VkCommandBuffer b, VkPipelineBindPoint at, VkPipeline p) {
+  if (g_flip_plain) for (uint32_t i = g_flips; i--;) if (g_flip[i].lifted == p) { p = g_flip[i].plain; break; }
+  NEXT(vkCmdBindPipeline)(b, at, p);
+}
 static VkResult VKAPI_CALL t_CreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *in, const VkAllocationCallbacks *a, VkPipeline *o) {
   VkResult worst = VK_SUCCESS;
   for (uint32_t i = 0; i < n; i++) {
@@ -215,7 +224,7 @@ static VkResult VKAPI_CALL t_CreateGraphicsPipelines(VkDevice d, VkPipelineCache
       z = *p.pDepthStencilState; z.depthWriteEnable = VK_FALSE; p.pDepthStencilState = &z;
       const uint32_t t = ++early; if (t == 1 || t % 50 == 0) debugPrintf("[vk] early_z: %u motion vector pipelines without depth writes\n", t);
     }
-    if (bp_lift_wind && p.stageCount <= 8) {
+    if (bp_lift_wind && !t_plain && p.stageCount <= 8) {
       lifted(d, &p, lift);
       if (lift[0] || lift[1]) {
         memcpy(st, p.pStages, p.stageCount * sizeof *st); p.pStages = st;
@@ -236,6 +245,14 @@ static VkResult VKAPI_CALL t_CreateGraphicsPipelines(VkDevice d, VkPipelineCache
     if (thin) vkDestroyShaderModule(d, thin, NULL);
     for (int k = 0; k < 2; k++) if (lift[k]) vkDestroyShaderModule(d, lift[k], NULL);
     if (r != VK_SUCCESS) { worst = r; if (r < 0) o[i] = VK_NULL_HANDLE; }
+    VkPipeline plain;
+    if (bp_bench_flip && (lift[0] || lift[1]) && r == VK_SUCCESS) {
+      t_plain = 1; const VkResult q = t_CreateGraphicsPipelines(d, c, 1, &in[i], a, &plain); t_plain = 0;
+      mutexLock(&g_flip_lk);
+      if (q == VK_SUCCESS && g_flips < 256) { g_flip[g_flips].lifted = o[i]; g_flip[g_flips].plain = plain; g_flips++; }
+      else debugPrintf("[vk] *** bench_flip: a pipeline has no plain version (%d)\n", q);
+      mutexUnlock(&g_flip_lk);
+    }
   }
   return worst;
 }
@@ -264,7 +281,7 @@ void *vk_tweaks_override(const char *name) {
   static int pipelines, modules; pipelines = bp_early_z || bp_trim_shaders || bp_lift_wind; modules = pipelines || bp_shader_swap;
   static const struct { const char *n; void *f; int *on; } T[] = {
     { "vkCreateRenderPass", t_CreateRenderPass, &bp_early_z }, { "vkCreateRenderPass2", t_CreateRenderPass2, &bp_early_z }, { "vkCreateRenderPass2KHR", t_CreateRenderPass2, &bp_early_z },
-    { "vkCreateShaderModule", t_CreateShaderModule, &modules }, { "vkCreateGraphicsPipelines", t_CreateGraphicsPipelines, &pipelines },
+    { "vkCmdBindPipeline", t_BindPipeline, &bp_bench_flip }, { "vkCreateShaderModule", t_CreateShaderModule, &modules }, { "vkCreateGraphicsPipelines", t_CreateGraphicsPipelines, &pipelines },
     { "vkCmdCopyImage", t_CopyImage, &bp_keep_zcull }, { "vkCmdBlitImage", t_BlitImage, &bp_keep_zcull }, { "vkCmdCopyBufferToImage", t_CopyBufferToImage, &bp_keep_zcull },
     { "vkCmdClearDepthStencilImage", t_ClearDepth, &bp_keep_zcull },
   };

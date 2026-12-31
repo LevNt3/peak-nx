@@ -61,7 +61,7 @@ int __android_log_print(int prio, const char *tag, const char *fmt, ...) {
 #if DEBUG_LOG
   va_list list; static char string[0x1000];
   va_start(list, fmt); vsnprintf(string, sizeof(string), fmt, list); va_end(list);
-  debugPrintf("%s: %s\n", tag, string);
+  debugPrintf("%s: %s\n", tag, string); { void bench_flip_log(const char *); bench_flip_log(string); }
 #else
   (void)tag; (void)fmt;
 #endif
@@ -154,7 +154,7 @@ int clock_gettime_fake(clockid_t clk, struct timespec *tp) {
 }
 
 int __android_log_write(int prio, const char *tag, const char *text) {
-  (void)prio; debugPrintf("%s: %s\n", tag, text); return 0;
+  (void)prio; debugPrintf("%s: %s\n", tag, text); { void bench_flip_log(const char *); bench_flip_log(text); } return 0;
 }
 int __android_log_vprint(int prio, const char *tag, const char *fmt, va_list va) {
   (void)prio;

@@ -38,7 +38,7 @@ TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"},
         "look": {"fps": "1", "profile": "100", "render_test": "fade=1"},        # normal play, saves as always: with PEAK's cross-fades, which are off by default
         "pictures": {"bench": "pictures", "ab": "fade=1"},     # flies the same way with and without it and keeps every frame (IslandRoute.cs)
         "shaders": {"fps": "1", "gpu_profile": "3", "no_empty_fs": "1", "bench": "island"}}      # the same way without ab, but counts by shader (gpu_prof.c)
-DEFAULTS = "ab profile render_test shader_swap bench bench_limit skip_draws early_z trim_shaders no_empty_fs lift_wind early_submit spare_blocks keep_zcull fps gpu_profile".split()    # absent: as shipped
+DEFAULTS = "ab profile render_test shader_swap bench bench_limit skip_draws early_z trim_shaders no_empty_fs lift_wind early_submit spare_blocks sound_gap bench_flip keep_zcull fps gpu_profile".split()    # absent: as shipped
 ROUTE = b"bench = island: the game plays by itself"       # in the loaders that know it (bp_config.c)
 GUARD = b"[guard] the benchmark is ended: "                # in the loaders that close PEAK when that benchmark hangs (bench_guard.c)
 _sums = {}

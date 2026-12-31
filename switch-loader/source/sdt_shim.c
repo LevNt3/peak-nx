@@ -189,7 +189,8 @@ static int aa_openStream(ABuilder *b, AStream **out) {
   /* Use at least BP_AUDIO_CALLBACK_FRAMES (1024 = 21.3 ms @ 48 kHz) per audren wavebuf for
    * 85 ms total headroom across 4 buffers; aa_fill_s16 chunks calls at exact s->cb_frames. */
   int out_frames = s->cb_frames;
-  while (out_frames < BP_AUDIO_CALLBACK_FRAMES) out_frames += s->cb_frames;
+  extern int bp_sound_gap, bp_bench_flip;                       /* sound_gap: the same 85 ms in 8 buffers */
+  while (out_frames < (bp_sound_gap || bp_bench_flip ? BP_AUDIO_CALLBACK_FRAMES / 2 : BP_AUDIO_CALLBACK_FRAMES)) out_frames += s->cb_frames;
   const char *sel = getenv("SDT_AUDIO");
   if (!(sel && !strcmp(sel, "sdl")) && sdt_audio_out_start_ex(aa_fill_s16, s, s->rate, s->channels, out_frames) == 0) {
     s->own_out = 1;
