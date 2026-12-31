@@ -93,21 +93,33 @@ namespace PeakNx
         // ParallelFilterRenderersAndCollectMaterials), and most groups of PEAK have one, though the shaders on them (rocks, foliage,
         // bark) contain no fade. Such objects are drawn one by one, at the foot of the island 931 of 1551 draws that could be 42, and
         // occlusion culling does not reach them. The engine looks only at animateCrossFading; its setter also tells it to look at the
-        // group's objects again. No fade mode either, like the groups that are drawn together already. Not yet tried on the console.
-        // Prefabs as well, so that what is spawned later has it too. Returns how to go back; null if there are none.
+        // group's objects again. No fade mode either, like the groups that are drawn together already. Prefabs as well, so that what is
+        // spawned later has it too. On the console: 7.5 ms less a frame at the foot of the island, and no difference in the pictures.
+        // Off unless config.txt says render_test = fade=1. Returns how to go back; null if there are none.
+        static readonly List<(LODGroup g, LODFadeMode mode)> noFade = new List<(LODGroup, LODFadeMode)>();
         internal static Action NoFade()
         {
-            var groups = new List<(LODGroup g, LODFadeMode mode)>();
+            int n = 0;
+            noFade.RemoveAll(e => e.g == null);
             foreach (var g in Resources.FindObjectsOfTypeAll<LODGroup>())
             {
                 if (!g.animateCrossFading) continue;
-                groups.Add((g, g.fadeMode));
+                noFade.Add((g, g.fadeMode)); n++;
                 g.fadeMode = LODFadeMode.None;
                 g.animateCrossFading = false;
             }
-            if (groups.Count == 0) return null;
-            Debug.Log($"[peak-nx] {groups.Count} level of detail groups without animated cross-fade");
-            return () => { foreach (var (g, mode) in groups) if (g != null) { g.fadeMode = mode; g.animateCrossFading = true; } };
+            if (n == 0) return null;
+            Debug.Log($"[peak-nx] {n} level of detail groups without animated cross-fade");
+            return () => Fade();
+        }
+
+        // As PEAK has them (AbTest: fade=1). Returns how to switch it off again; null if it was not off.
+        internal static Action Fade()
+        {
+            if (noFade.Count == 0) return null;
+            foreach (var (g, mode) in noFade) if (g != null) { g.fadeMode = mode; g.animateCrossFading = true; }
+            noFade.Clear();
+            return () => NoFade();
         }
 
         // The sea is drawn twice: 1600 pieces at height 0, and under them, at -1 m, the single plane "Collision", which has the
@@ -247,14 +259,15 @@ namespace PeakNx
         }
     }
 
-    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr foliage=1 haze=1 fade=0 lowwater=0
-    // Experiments that change the picture. Nothing here is on by default. (haze=1 only draws the empty haze again, to compare.)
+    // config.txt: render_test = lod=0.6 occlusion=1 cascades=2 shadow=1024 small=1 upscaler=fsr foliage=1 haze=1 fade=1 lowwater=0
+    // Experiments that change the picture. Nothing here is on by default. haze=1 and fade=1 bring back what PEAK does and nobody sees:
+    // the empty haze, and the cross-fade between levels of detail.
     static class Trial
     {
         static float lod = 1, lodSet, small = -1;
         static int cascades, shadow;
         static bool occlusion, upscale;
-        internal static bool Haze, NoFade, NoLowWater;
+        internal static bool Haze, NoFade = true, NoLowWater;
         internal static readonly HashSet<string> Used = new HashSet<string>();      // AbTest leaves these alone
         static UpscalingFilterSelection upscaler;
 
@@ -271,7 +284,7 @@ namespace PeakNx
                 else if (key == "occlusion") occlusion = n > 0;
                 else if (key == "foliage") RenderTuning.AllMotion = n > 0;
                 else if (key == "haze") Haze = n > 0;
-                else if (key == "fade" && v == "0") NoFade = true;
+                else if (key == "fade" && (v == "0" || v == "1")) NoFade = v == "0";
                 else if (key == "lowwater" && v == "0") NoLowWater = true;
                 else if (key == "cascades" && n >= 1 && n <= 4) cascades = (int)n;
                 else if (key == "shadow" && n >= 512 && n <= 2048) shadow = (int)n;

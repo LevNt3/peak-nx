@@ -56,18 +56,19 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
   (tiny objects), `cascades=2`, `shadow=1024`, `upscaler=fsr`, `foliage=1` (foliage and ropes also skip the motion pass).
   `lowwater=0` leaves out the second water plane under the sea.
   `haze=1` changes nothing you can see: it draws the heat haze at strength 0 again, to compare.
-  `fade=0` takes the cross-fade off PEAK's level of detail groups, whose shaders do not show it anyway (see "What the offline scene
-  shows"). `check_install.py ... --start look` makes a `config.txt` to play with it.
+  `fade=1` brings back the cross-fade of PEAK's level of detail groups. It is off by default since 31 December 2026 (the maintainer's
+  decision): that saves about 7.5 ms a frame at the mountain, and no difference was found in pictures (see "What the offline scene shows").
+  Builds up to island10 have it on by default instead and need the line `render_test = fade=0`, which later builds accept too.
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
-  `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=0`.
-  Words joined with `+` are switched on together: `fade=0+occlusion=1`.
+  `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=1`.
+  Words joined with `+` are switched on together: `fade=1+occlusion=1`. To compare the cross-fade: `ab = fade=1` (up to island10: `ab = fade=0`).
   A word whose name is also in `render_test`, or that is on already, is left out, with a line in the log.
 - `no_empty_fs = 1` — depth-only passes without a pixel program where it does nothing (see "Pixel programs that do nothing").
 - `shader_swap = 1` — use the compute shaders in `switch/peak-nx/shaders/`, made by `tools/recomp/stp_mobile.py`.
 - `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).
 - `bench = island` — the game measures the island by itself and closes, about 10 minutes (see "Island pass"). It saves nothing. Take
   the line out again to play.
-- `bench = pictures` with `ab = fade=0` — for looking instead of measuring: the camera flies the same way without the word, with it and
+- `bench = pictures` with `ab = fade=1` — for looking instead of measuring: the camera flies the same way without the word, with it and
   without it again, and the game keeps every frame in `files/pictures/` (JPEGs one after another, each after its length in 4 bytes). Saves nothing either.
 
 ## Changes to the game
@@ -228,7 +229,7 @@ cannot reach it. Drawn together they would be 42 draws, 662 instead of 1,551 for
 fine for it: "supports indirect" there only means a shader without tessellation.
 
 PEAK gains nothing from the fade: of about 41,600 uses of a material in those groups all but 120 (`URP/Lit`) have a shader without one.
-`render_test = fade=0` (or `ab = fade=0`) takes the animated cross-fade off these groups. Off by default. Measured on 31 December (see
+The port takes the animated cross-fade off these groups (`NoFade` in `RenderTuning.cs`; `render_test = fade=1` leaves it on). Measured on 31 December (see
 "Third run"): 663 draws a pass, as predicted, and 7.5 ms less a frame at the mountain. With `occlusion=1` it is slower. The levels switch in one step
 instead of being drawn both for a moment; no difference was found in pictures of two flights (see "Pictures" below).
 
@@ -310,7 +311,7 @@ Third run (31 Dec, island8, stock handheld clocks, same spot, `gpu_profile = 1`)
 
 | Word | Frame, mountain | GPU, mountain | Frame, sea | GPU, sea | So |
 |---|---|---|---|---|---|
-| `fade=0` | -7.5 ms (83.4 to 75.7, about 13.2 fps) | within the noise; shadow map +0.7 ms | within the noise | within the noise | worth having, once somebody has looked at the picture |
+| `fade=0` | -7.5 ms (83.4 to 75.7, about 13.2 fps) | within the noise; shadow map +0.7 ms | within the noise | within the noise | worth having; the default since then |
 | `fade=0+occlusion=1` | +11.2 ms | within the noise | +1.7 ms | +1.4 ms | `occlusion` stays off |
 | `shadow=1024` | within the noise | -6.2 ms (shadow map 12.5 to 6.9 ms) | within the noise | shadow map -0.3 ms | no fps alone; may count once the CPU is faster. Coarser shadows |
 | `lowwater=0` | within the noise | within the noise | -0.8 ms | -1.1 ms | small gain at the sea |

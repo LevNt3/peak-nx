@@ -45,7 +45,7 @@ static class Tests
         if (tuning != null) tuning.Send("OnDisable");
         UnityEngine.Object.All.Clear(); Debug.Lines.Clear();
         foreach (var t in new[] { typeof(Trial), typeof(RenderTuning), typeof(AbTest) }) System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(t.TypeHandle);
-        foreach (var (k, v) in new (string, object)[] { ("lod", 1f), ("lodSet", 0f), ("small", -1f), ("cascades", 0), ("shadow", 0), ("occlusion", false), ("Haze", false), ("NoFade", false), ("NoLowWater", false) })
+        foreach (var (k, v) in new (string, object)[] { ("lod", 1f), ("lodSet", 0f), ("small", -1f), ("cascades", 0), ("shadow", 0), ("occlusion", false), ("Haze", false), ("NoFade", true), ("NoLowWater", false) })
             typeof(Trial).GetField(k, (System.Reflection.BindingFlags)0x38).SetValue(null, v);
         Trial.Used.Clear(); RenderTuning.AllMotion = false; QualitySettings.lodBias = 0.85f; Haze(0);
         GraphicsSettings.currentRenderPipeline = urp = Pipeline();
@@ -64,7 +64,7 @@ static class Tests
     static string State() => string.Join(" ", Trial.Haze, haze.isActive, urp.gpuResidentDrawerEnableOcclusionCullingInCameras, QualitySettings.lodBias, urp.smallMeshScreenPercentage,
         urp.shadowCascadeCount, urp.mainLightShadowmapResolution, rock.GetShaderPassEnabled(""), urpLit.GetShaderPassEnabled(""), leaf.GetShaderPassEnabled(""), deadLeaf.GetShaderPassEnabled(""), faded.fadeMode, faded.animateCrossFading, plain.fadeMode, plain.animateCrossFading, sea.enabled);
 
-    static readonly string[] Words = { "haze=1", "still=1", "foliage=1", "occlusion=1", "lod=0.6", "small=1", "cascades=1", "shadow=1024", "fade=0", "fade=0+occlusion=1", "lowwater=0" };
+    static readonly string[] Words = { "haze=1", "still=1", "foliage=1", "occlusion=1", "lod=0.6", "small=1", "cascades=1", "shadow=1024", "fade=1", "fade=1+occlusion=1", "lowwater=0" };
 
     static void HazeFollowsTheWeather()
     {
@@ -138,7 +138,7 @@ static class Tests
 
     static void TogetherWithRenderTest()
     {
-        foreach (var (word, test) in new[] { ("haze=1", "haze=1"), ("lod=0.6", "lod=0.8"), ("occlusion=1", "occlusion=1"), ("cascades=1", "cascades=3"), ("shadow=1024", "shadow=512"), ("small=1", "small=2"), ("fade=0", "fade=0"), ("fade=0+occlusion=1", "occlusion=1"), ("fade=0+occlusion=1", "fade=0"), ("foliage=1", "foliage=1") })
+        foreach (var (word, test) in new[] { ("haze=1", "haze=1"), ("lod=0.6", "lod=0.8"), ("occlusion=1", "occlusion=1"), ("cascades=1", "cascades=3"), ("shadow=1024", "shadow=512"), ("small=1", "small=2"), ("fade=1", "fade=1"), ("fade=1+occlusion=1", "occlusion=1"), ("fade=1+occlusion=1", "fade=1"), ("foliage=1", "foliage=1") })
         {
             Fresh(word + " still=1", test); string before = State();
             Frames(2000); Until("base"); Frames(1); Check(State() == before, $"{word} against render_test {test}: {before} -> {State()}");
@@ -158,11 +158,11 @@ static class Tests
 
     static void Together()
     {
-        Fresh("fade=0+occlusion=1 fade=0"); string before = State();
-        Until("fade=0+occlusion=1"); Check(!faded.animateCrossFading && urp.gpuResidentDrawerEnableOcclusionCullingInCameras, "both on");
-        Until("fade=0"); Check(!faded.animateCrossFading && !urp.gpuResidentDrawerEnableOcclusionCullingInCameras, "then only the one");
+        Fresh("fade=1+occlusion=1 fade=1"); string before = State();
+        Until("fade=1+occlusion=1"); Check(faded.animateCrossFading && urp.gpuResidentDrawerEnableOcclusionCullingInCameras, "both on");
+        Until("fade=1"); Check(faded.animateCrossFading && !urp.gpuResidentDrawerEnableOcclusionCullingInCameras, "then only the one");
         Until("base"); Check(State() == before, "and all back");
-        foreach (var word in new[] { "fade=0+nonsense=1", "occlusion=1+", "occlusion=1+occlusion=1" })
+        foreach (var word in new[] { "fade=1+nonsense=1", "occlusion=1+", "occlusion=1+occlusion=1" })
         {
             Fresh(word + " still=1"); before = State(); Check(Until("still=1"), word + ": left out as a whole");
             Until("base"); Frames(1); Check(State() == before && Debug.Lines.Any(l => l.Contains($"left out \"{word}\"")), word + " leaves nothing behind: " + State());
@@ -171,14 +171,18 @@ static class Tests
 
     static LODGroup Fading() => new LODGroup { fadeMode = LODFadeMode.CrossFade, animateCrossFading = true };
     static bool Fades(LODGroup g) => g.animateCrossFading && g.fadeMode == LODFadeMode.CrossFade;
+    static bool Off(LODGroup g) => !g.animateCrossFading && g.fadeMode == LODFadeMode.None;
     static void CrossFade()
     {
-        Fresh(); Check(Fades(faded), "as in PEAK unless asked");
-        Fresh(null, "fade=1"); Check(Fades(faded) && Debug.Lines.Any(l => l.Contains("unknown")), "only fade=0 means something");
-        Fresh(null, "fade=0"); Check(!faded.animateCrossFading && faded.fadeMode == LODFadeMode.None, "off for a level");
-        Check(plain.fadeMode == LODFadeMode.CrossFade, "a fade that is not animated is left alone");
-        var next = Fading(); SceneManager.Load("Level_8"); Check(!next.animateCrossFading, "and for the next one");
-        Fresh("fade=0"); var other = Fading(); Until("fade=0"); Check(!other.animateCrossFading, "A/B: off"); Frames(5); UnityEngine.Object.Destroy(faded); Until("base"); Check(Fades(other), "a group that is gone does not matter");
+        Fresh(); Check(Off(faded), "off for a level unless asked"); Check(plain.fadeMode == LODFadeMode.CrossFade, "a fade that is not animated is left alone");
+        var next = Fading(); SceneManager.Load("Level_8"); Check(Off(next), "and for the next one");
+        Fresh(null, "fade=0"); Check(Off(faded) && !Debug.Lines.Any(l => l.Contains("unknown")), "the line from before it was the default does no harm");
+        Fresh(null, "fade=1"); Check(Fades(faded), "one setting brings it back"); next = Fading(); SceneManager.Load("Level_8"); Check(Fades(next), "in the next level too");
+        Fresh(null, "fade=2"); Check(Off(faded) && Debug.Lines.Any(l => l.Contains("unknown")), "0 and 1 are all there is");
+        Fresh("fade=1"); var other = Fading(); SceneManager.Load("Level_8"); Until("fade=1"); Check(Fades(faded) && Fades(other), "A/B: on"); var late = Fading();
+        Frames(5); UnityEngine.Object.Destroy(faded); Until("base"); Check(Off(other) && Off(late), "and off again, also what came meanwhile; a group that is gone does not matter");
+        Until("fade=1"); Check(Fades(other) && Fades(late), "round after round");
+        Fresh("fade=0 still=1"); Check(Until("still=1") && Debug.Lines.Any(l => l.Contains("left out \"fade=0\"")), "nothing to measure: it is off already");
     }
 
     static void MaterialsThatComeAndGo()
@@ -208,7 +212,7 @@ static class Tests
         public void Fly(float heading, float metres) { Check(held, "flies while held"); where = heading + " " + metres; }
         public System.Collections.IEnumerator Picture(string file)
         {
-            if (file != null) { Check(Time.captureDeltaTime > 0 && (AbTest.Now != "") == file.EndsWith("fade0"), "the clock steps, and the word is on when the file says so"); film.Add(file + " " + where); }
+            if (file != null) { Check(Time.captureDeltaTime > 0 && (AbTest.Now != "") == file.EndsWith("fade1"), "the clock steps, and the word is on when the file says so"); film.Add(file + " " + where); }
             yield break;
         }
         public void Begin() => StartCoroutine(Go());
@@ -238,14 +242,14 @@ static class Tests
     static void Pictures()
     {
         Environment.SetEnvironmentVariable("BENCH", "pictures"); Check(IslandRoute.On && IslandRoute.Pictures, "bench = pictures saves nothing either");
-        Route("fade=0"); Environment.SetEnvironmentVariable("BENCH", "pictures"); string before = State(); Play(100000);
+        Route("fade=1"); Environment.SetEnvironmentVariable("BENCH", "pictures"); string before = State(); Play(100000);
         Check(isle.closed && !isle.held && State() == before && AbTest.Now == "" && Time.captureDeltaTime == 0 && LastLog.EndsWith("route: done"), "ends and leaves nothing behind: " + LastLog);
         var parts = isle.film.GroupBy(p => p.Split(' ')[0]).ToDictionary(g => g.Key, g => g.Select(p => p.Substring(p.IndexOf(' '))).ToList());
-        Check(string.Join(" ", parts.Keys) == "forward.0.plain forward.1.fade0 forward.2.plain beach.0.plain beach.1.fade0 beach.2.plain", string.Join(" ", parts.Keys));
-        foreach (var f in IslandRoute.Flights) Check(parts[f.name + ".0.plain"].Count == f.frames && parts[f.name + ".0.plain"].SequenceEqual(parts[f.name + ".1.fade0"]) && parts[f.name + ".0.plain"].SequenceEqual(parts[f.name + ".2.plain"]), "the same way three times: " + f.name);
+        Check(string.Join(" ", parts.Keys) == "forward.0.plain forward.1.fade1 forward.2.plain beach.0.plain beach.1.fade1 beach.2.plain", string.Join(" ", parts.Keys));
+        foreach (var f in IslandRoute.Flights) Check(parts[f.name + ".0.plain"].Count == f.frames && parts[f.name + ".0.plain"].SequenceEqual(parts[f.name + ".1.fade1"]) && parts[f.name + ".0.plain"].SequenceEqual(parts[f.name + ".2.plain"]), "the same way three times: " + f.name);
         foreach (int at in new[] { 80, 300, 500 })
         {
-            Route("fade=0"); Environment.SetEnvironmentVariable("BENCH", "pictures"); before = State(); Play(at); isle.button = true; Play(3);
+            Route("fade=1"); Environment.SetEnvironmentVariable("BENCH", "pictures"); before = State(); Play(at); isle.button = true; Play(3);
             Check(isle.closed && !isle.held && State() == before && AbTest.Now == "" && Time.captureDeltaTime == 0, $"cut short at {at}: everything is back");
         }
         Environment.SetEnvironmentVariable("BENCH", null);

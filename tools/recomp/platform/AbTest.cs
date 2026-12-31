@@ -2,7 +2,7 @@
 // Measures what an option costs without a second run: on an island each word is switched on for ~100 frames, with ~100 frames
 // without it before and after, over and over. The loader writes the GPU time per pass after each part, and
 // tools/recomp/compare_runs.py makes the table. Stand still: each part says how far the view moved, and one that moved is not used.
-// Words joined with + are switched on together: ab = fade=0 fade=0+occlusion=1
+// Words joined with + are switched on together: ab = fade=1 fade=1+occlusion=1
 // Both sides see the same place, sun and clock. Settings of the loader (early_z, trim_shaders, ...) cannot be switched here.
 using System;
 using System.Collections;
@@ -145,7 +145,8 @@ namespace PeakNx
                 case "haze" when n == 1: return Set(() => Trial.Haze, v => Trial.Haze = v, true);       // the empty haze, as in PEAK
                 case "still" when n == 1: return RenderTuning.Motion(false, true);                      // motion pass for still objects, as in PEAK
                 case "foliage" when n == 1: return RenderTuning.Motion(true, false);
-                case "fade" when n == 0: return RenderTuning.NoFade();
+                case "fade" when n == 1: return RenderTuning.Fade();                                     // the cross-fade, as in PEAK
+                case "fade" when n == 0: return RenderTuning.NoFade();                                  // changes nothing: off by default
                 case "lowwater" when n == 0: return RenderTuning.NoLowWater();
                 case "occlusion" when n == 0 || n == 1:
                     return Set(() => urp.gpuResidentDrawerEnableOcclusionCullingInCameras, v => urp.gpuResidentDrawerEnableOcclusionCullingInCameras = v, n > 0);
