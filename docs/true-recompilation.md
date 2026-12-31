@@ -48,9 +48,10 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `buttons = label` — `label` (Switch A acts as A) or `position` (Xbox layout).
 - `fps = 1` — show an on-screen FPS counter (`RenderTuning.cs`).
 - `profile = <hz>` — sample `UnityMain` and `UnityGfxDeviceWorker` (including `libil2cpp.so`) into `cache/prof.bin` and
-  `cache/prof.map`, formatted on PC with `tools/recomp/prof.py <dir> --from S --to S`.
+  `cache/prof.map`, formatted on PC with `tools/recomp/prof.py <dir> --from S --to S`. `SDT_PROFILE_THREADS=UnityMain,UnityGfxDeviceWorker,sdt-audio`
+  in `env.txt` samples the sound thread too (`--thread 2`).
 - `gpu_profile = 1` — GPU time per pass in `debug.log`; `2` also counts the vertices, pixels and triangles each pass shades
-  (slows the game a little).
+  (slows the game a little). `4` is `1` and also counts, on one frame in 32, the draws of the prepass and of the lit pass that leave no pixel.
 - `early_z = 0`, `trim_shaders = 0` — turn off two savings that are on by default, to compare (see "Island pass").
 - `render_test = <words>` — picture trade-offs, all off by default: `lod=0.6` (level of detail), `occlusion=1`, `small=1`
   (tiny objects), `cascades=2`, `shadow=1024`, `upscaler=fsr`, `foliage=1` (foliage and ropes also skip the motion pass).
@@ -353,13 +354,47 @@ frame was handed over, about 80 ms at the mountain. Three changes (31 Dec, one s
 | `lift_wind`, `early_submit` | 70.0 ms, 14.3 fps | 63.0 ms | 39.6 ms, 25.2 fps |
 | `early_submit`, `spare_blocks` (the default now) | 74.7 ms, 13.4 fps | 73.3 ms | 37.0 ms, 27.0 fps |
 
-- `lift_wind`: shadow map 13.0 to 7.1 ms, prepass 11.5 to 9.2, motion vectors 3.0 to 2.4. All three together were not measured yet; estimated about 69 ms at the mountain.
+- `lift_wind`: shadow map 13.0 to 7.1 ms, prepass 11.5 to 9.2, motion vectors 3.0 to 2.4. All three together: see the second table.
 - `early_submit = <ms>`: the loader hands over the recorded passes after a pass ends, at most once every so many ms. The GPU starts sooner, but then waits
   about 7 ms in the middle of a frame at the mountain with `lift_wind` on.
 - `spare_blocks`: Unity takes and gives back one block of 4.9 MB in every frame. Clearing and mapping it took 4.7 % of the main thread's time, now 0.15 % (`oc_spare.h`).
-- In the last run smoke took 1.9 ms more than in the first one, so the mountain gained more from the two defaults than 1.3 ms, or the difference is noise.
 - At the mountain the GPU now limits the frame, at the sea the main thread. Left there: about 2.2 ms a frame waiting for a lock of the sound system
   (`FMOD::SystemI::flushDSPConnectionRequests`). The benchmark's airport windows were not slower, but they are not a fixed measurement.
+
+A later run compared settings within one start (31 Dec, medians of one part each; the first part after the start, 82.5 ms, does not count):
+
+| settings on top of `early_submit`, `spare_blocks` | mountain | GPU busy there | sea |
+|---|---|---|---|
+| none (the default) | 71.9 ms, 13.9 fps | 70.5 ms | 37.0 and 37.3 ms |
+| `lift_wind` | 68.8 ms, 14.5 fps | 61.6 ms | 37.2 ms |
+| `lift_wind`, `shadow=1024` | 68.6 ms, 14.6 fps | 58.8 ms | 37.3 ms |
+
+With `lift_wind` on, `shadow=1024` makes the shadow map faster (7.1 to 4.3 ms) but hardly the frame: the GPU then waits longer in the middle of a frame.
+
+That run ended early with a lost GPU device (`submit returned -4`), then a crash in Unity's swap chain. It used two experiments that were
+taken out of the code again: switching `lift_wind` during a run, and letting FMOD mix right after the game's sound update. The cause is not proven.
+It stopped within about a second of the second one being switched on for the first time; the first one had a real fault as well (it kept
+pairs of pipelines by handle and did not forget destroyed ones, so a handle that was used again could bind the wrong pipeline). The defaults do not use either.
+
+The defaults once more (31 Dec, a third start, `gpu_profile = 4`, closed cleanly, 12 parts a view, the first left out): 71.7 ms, 14.0 fps at the mountain and 37.5 ms,
+26.7 fps at the sea. The same evaluation gives 75.8 and 76.3 ms for two starts of island11 and 74.4 ms for the other full start with the defaults. So the
+defaults save 1.4 to 4.6 ms at the mountain; starts differ by up to 2.7 ms.
+
+**Skipping hidden objects in the lit pass: not worth building.** The idea: the prepass already shows which draws leave no pixel, and since the lit pass only
+draws where the depth is equal, such a draw can be left out without changing the picture. Unity's own occlusion adds compute passes and more draws first; this would not.
+Measured at the mountain (65 frames, medians): 544 of 662 prepass draws leave no pixel, but they hold only 226 k of 1,153 k triangles (20 %). In the
+lit pass it is 580 draws with 371 k (32 %), but which ones is known only after they were drawn. The 81 % of hidden triangles found offline mostly sit in
+draws where something else is visible. The lit pass takes 16.8 ms, so even if all of it were vertex work the most to gain is about 3.3 ms, and asking the GPU before each
+of 662 draws would cost an estimated 2 to 3 ms (NVK does it with a copy each time). It would also need the results copied inside a render pass, which Vulkan does not allow.
+Splitting the big draws needs culling of single objects, which is what Unity's occlusion does and what was slower. Fewer triangles far away
+("Simplified far meshes") is the better lead.
+
+**Zcull** already works in the prepass and not in the lit pass, which loads its depth. `keep_zcull = 1` forces it on there from the loader: at most 1 ms, inside the noise.
+
+**Sound.** The sound thread is busy 83 % of the time on core 2: 57 % of that is decoding compressed (Vorbis) sounds while they play, 13 % a pitch shifter, 8 % reverb. While it
+mixes, it holds the lock that the main thread waits for (3.7 % of its time). No gaps on the island. Long sounds are decoded while playing because that saves 237 MB in a level
+(`clip_loaded`). Next idea, not built: decode ahead on another core into small buffers, the same samples without the memory. Estimated 1 to 1.5 ms at the sea, nothing at
+the mountain, where the GPU is the limit.
 
 Pictures of the same flight (`bench = pictures`, `ab = shadow=1024`, `lift_wind = 1`): foliage without holes or missing leaves next to the film of island10,
 whose camera stood slightly differently. With `shadow=1024` the shadows of palm leaves are a little softer and small spots of sun on trunks disappear.
