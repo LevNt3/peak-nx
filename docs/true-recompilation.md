@@ -226,9 +226,8 @@ cannot reach it. Drawn together they would be 42 draws, 662 instead of 1,551 for
 fine for it: "supports indirect" there only means a shader without tessellation.
 
 PEAK gains nothing from the fade: of about 41,600 uses of a material in those groups all but 120 (`URP/Lit`) have a shader without one.
-`render_test = fade=0` (or `ab = fade=0`) takes the animated cross-fade off these groups. Off by default, not yet in a build, not tried on the console.
-To be measured: draws in the main pass (should fall to about 660), CPU time, and the same together with `occlusion=1`, which only then
-can hide the far rocks. The levels may switch a little differently: now both may be drawn for a moment, then it is one step.
+`render_test = fade=0` (or `ab = fade=0`) takes the animated cross-fade off these groups. Off by default. Measured on 31 December (see
+"Third run"): 663 draws a pass, as predicted, and 7.5 ms less a frame at the mountain. With `occlusion=1` it is slower. Not yet judged by eye: the levels may switch a little differently: now both may be drawn for a moment, then it is one step.
 
 **Simplified far meshes** (prototype, nothing in the game changed). Unity 6 can keep coarser index lists inside a mesh ("Mesh LOD"); the
 engine in this port supports it and PEAK does not use it. Lists that use only existing vertices, so that UVs, normals and materials
@@ -268,7 +267,9 @@ measures every word in both views. Any button ends it. It covers the beach only:
 - `check_install.py ... --config pulled.txt --start route --out new.txt` makes the `config.txt`.
 - Nobody is there to close a benchmark that hangs, so the loader does (`bench_guard.c`, only with `bench = island`): 120 s without a
   new frame, 420 s without a first one, or 20 minutes in all (`bench_limit = seconds` shortens that) end PEAK. It asks the system
-  first; 10 s later the process ends itself. It cannot help when the Switch's own system hangs. Tested on the PC, not on a Switch.
+  first; 10 s later the process ends itself. It cannot help when the Switch's own system hangs. Tried on the
+  Switch with `bench_limit = 90`: PEAK ended after 92 s. The Switch then says "The software was closed because an error occurred"; it says
+  so after a benchmark that ends by itself too, so the guard is not the only cause. crash.log stays as it was. Cause not found yet.
 - Without `ab` it measures only the plain picture: 24 parts, about 4 minutes on the island. With `gpu_profile = 2` the log also has the
   vertices and pixels each pass shades. `compare_runs.py` prints every pass of both views with them, to tell geometry from pixels.
 - `gpu_profile = 3` (`--start shaders`) also splits every pass by shader on one frame in 32: `[shader]` lines with the time, draws,
@@ -299,7 +300,29 @@ the counters cost under 1 ms. The slowest frame after loading was 176 ms, then 1
 The sea view shades 0.57 to 0.69 M transparent pixels, but water covers only half the screen (0.115 M). One reason is in PEAK's scene: under
 the 1600 visible water pieces (`Misc/WaterMesh`, height 0) lies one more plane with the same see-through material (`Misc/Water/Collision`,
 -1 m), and it is drawn too. `lowwater=0` (in `render_test` or `ab`, off by default, in builds after island7) leaves out its picture. The water may look slightly
-lighter or clearer without it; neither that nor the time was looked at on a Switch. That still leaves two thirds, for `gpu_profile = 3`.
+lighter or clearer without it; nobody has looked at that yet. It saves 1.1 ms of GPU time at the sea (third run). The rest is named below.
+
+Third run (31 Dec, island8, stock handheld clocks, same spot, `gpu_profile = 1`): finished, 72 of 72 parts. Without a switch: mountain 12.0 fps
+(83.3 ms, GPU 71.2 ms), sea 23.8 fps (42.1 ms, GPU 33.0 ms). Change against the parts right before and after:
+
+| Word | Frame, mountain | GPU, mountain | Frame, sea | GPU, sea | So |
+|---|---|---|---|---|---|
+| `fade=0` | -7.5 ms (83.4 to 75.7, about 13.2 fps) | within the noise; shadow map +0.7 ms | within the noise | within the noise | worth having, once somebody has looked at the picture |
+| `fade=0+occlusion=1` | +11.2 ms | within the noise | +1.7 ms | +1.4 ms | `occlusion` stays off |
+| `shadow=1024` | within the noise | -6.2 ms (shadow map 12.5 to 6.9 ms) | within the noise | shadow map -0.3 ms | no fps alone; may count once the CPU is faster. Coarser shadows |
+| `lowwater=0` | within the noise | within the noise | -0.8 ms | -1.1 ms | small gain at the sea |
+
+Noise (9 of 10 parts without a switch): frame 1.4 ms and GPU 2.0 ms at the mountain, 0.5 and 0.4 ms at the sea. `fade=0` saves CPU time: the GPU does
+the same work, and with 72 ms it is then almost the limit. `fade=0+shadow=1024` was not measured.
+
+Fourth run (31 Dec, `gpu_profile = 3`, `no_empty_fs = 1`): finished. What the shader lines say (times of shaders overlap, so they only
+give the order; names come from the length of the program, so a few are guesses):
+
+- Shadow map at the mountain, with `no_empty_fs`: the largest entry is one shader with 5 draws, 56 k triangles and 0.87 M pixels, 6.3 ms.
+  It is also the largest in the prepass (4.4 ms). Its length lies between variants of `GD/FoliageGD`: probably the foliage, which can discard.
+- Lit pass: `W/Peak_Rock` is first in both views, 10.7 ms at the mountain and 5.4 ms at the sea, there with only 0.10 M pixels.
+- Transparent at the sea: water 2.5 ms (0.07 M pixels), `GD/ScreenFog` 1.4 ms and probably `GD/SphereFog` 0.9 ms, both over the whole
+  screen. The two fogs are most of the pixels nobody could explain.
 
 1.1 million triangles land on 230,400 pixels, almost five each. The split solves time = a x vertices + b x pixels from the two views; the prepass
 and the lit pass give the same a on their own (6.8 and 6.7 ns), which speaks for it. It cannot tell vertex work from triangle setup, and
@@ -359,21 +382,27 @@ viewer) hid `peak-nx-recomp.nro`. `make_candidate.py` therefore adds the same lo
 as "PEAK Recompiled". It finds the game in `/switch/peak-nx`, and the two loaders must always be of the same build:
 `--listed <sha256 on the card>` puts the copy into the swap.
 
-### Pixel programs that do nothing (30 December 2026, not run on Switch yet)
+### Pixel programs that do nothing (30 December 2026)
 
 `trim_shaders` takes the colour out of the depth prepass and the shadow map, but the empty pixel program stays, and NVK runs it for every
 pixel of every solid object: 10 M in the shadow map at the mountain. Worse, PEAK's rock shader (`W/Peak_Rock`) contains a cut-out test, so the GPU
 has to run the program before it may write the depth. Its opacity is the constant 1 and the test asks whether that is below a material value,
 which is between 0 and 1 in every material, and no script writes a larger one: it never discards.
 
-`no_empty_fs = 1` (off by default until measured) leaves the pixel stage out of depth-only pipelines when it has no effect:
+`no_empty_fs = 1` (off by default) leaves the pixel stage out of depth-only pipelines when it has no effect:
 
 - `spirv_does_nothing` finds shaders without a discard and without writes; test: `switch-loader/tests/test_spirv_empty.sh`.
 - `shaders/solid.txt` on the card lists shaders whose discard never happens. To make it, each depth shader was run on the PC with thousands of random
   values from 0 to 1, textures included; one discard and it is not on the list. 19 of 189 are solid, with all of the rock's. 139 can discard
   (foliage, vines, `W/Peak_Standard`, characters), 31 could not be judged. The script is not part of the tools yet.
 
-The depth that gets written is the same, so the picture should be too.
+The depth that gets written is the same, so the picture should be too; nobody has compared it yet.
+
+Measured on 31 December against the run of 30 December with the same view and clocks (two runs of two builds, one with `gpu_profile = 2` and
+one with 3, so less certain than a switch within a run): at the mountain the shadow map shades 1.6 M pixels instead of 10.1 M and takes 11.8
+instead of 12.5 ms; the prepass shades 0.8 M instead of 2.2 M and takes as long as before (10.7 and 10.6 ms). So the empty programs were
+cheap: the estimate that pixels hold up the shadow map holds only for the foliage's cut-out, not for the solid rocks. The frame rate did not change
+at the mountain (12.1 and 12.0 fps).
 
 ## Memory (4 GB Switch, 2,880 MB heap for an application)
 
