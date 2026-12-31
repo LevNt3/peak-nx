@@ -34,7 +34,7 @@ LISTED = "/switch/peak-nx-recomp/peak-nx-recomp.nro"     # the same loader where
 KEEP_FREE = 200 << 20       # besides the uploads: logs and caches
 ASIDE, CONFIG_BACKUP = ".replaced", ".pre-island"
 TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"}, 2: {"fps": "1", "gpu_profile": "1", "profile": "100"},
-        "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "fade=1 shadow=1024"},       # plays by itself: IslandRoute.cs
+        "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "fade=1"},       # plays by itself: IslandRoute.cs
         "look": {"fps": "1", "profile": "100", "render_test": "fade=1"},        # normal play, saves as always: with PEAK's cross-fades, which are off by default
         "pictures": {"bench": "pictures", "ab": "fade=1"},     # flies the same way with and without it and keeps every frame (IslandRoute.cs)
         "shaders": {"fps": "1", "gpu_profile": "3", "no_empty_fs": "1", "bench": "island"}}      # the same way without ab, but counts by shader (gpu_prof.c)
