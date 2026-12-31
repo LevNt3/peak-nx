@@ -69,7 +69,7 @@ static void java_call(void ***method) {
  * On an island that is about 8 ms after the GPU finished the frame before, and it waits. Here GfxDevice::EndRenderPass also hands over what is
  * recorded so far, if the last time was at least so long ago, through the engine's own GfxDeviceVK::Flush (GL.Flush). The commands and their
  * order stay the same, and only a submit that presents counts for maxQueuedFrames, so a picture is not shown later than before. */
-int bp_early_submit = 0;
+int bp_early_submit = 1;
 static void (*end_render_pass_orig)(void *);
 static void end_render_pass(void *device) {
   end_render_pass_orig(device);

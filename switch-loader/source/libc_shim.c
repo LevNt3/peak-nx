@@ -1512,6 +1512,21 @@ static size_t  oc_peak_pages, oc_decommit_pages, oc_partial_pages;
 extern void *page_alloc(size_t);          /* alloc_wrap.c */
 extern void  page_free(void *);
 
+#include "oc_spare.h"
+int bp_spare_blocks = 1;                  /* config.txt: spare_blocks */
+static Thread g_spare_thread;
+static int    g_spare_ready;              /* 1: the clearing thread runs, -1: it could not start */
+static void spare_main(void *unused) {
+  (void)unused;
+  mutexLock(&g_mmap_lock);
+  for (;;) spare_clear_one(oc_base, &g_mmap_lock);
+}
+static void spare_start(void) {           /* not on core 0: the engine's main thread is there */
+  g_spare_ready = -1;
+  if (R_FAILED(threadCreate(&g_spare_thread, spare_main, NULL, NULL, 0x4000, 0x2C, 2))) return;
+  if (R_FAILED(threadStart(&g_spare_thread))) { threadClose(&g_spare_thread); return; }
+  g_spare_ready = 1;
+}
 /* Validate the full span before touching a single page. 2 marks a foreign mapping. */
 static int oc_valid_locked(void *addr, size_t len, int holes) {
   size_t off = (uintptr_t)addr - (uintptr_t)oc_base;
@@ -1521,6 +1536,12 @@ static int oc_valid_locked(void *addr, size_t len, int holes) {
   return 1;
 }
 
+static int oc_decommit_locked(void *addr, size_t len);
+static int spare_unmap_locked(size_t first, size_t end) {
+  Spare s; int rc = 0;
+  while (spare_pop(&g_mmap_lock, first, end, &s)) rc |= oc_decommit_locked(oc_base + s.first * MMAP_PAGE, s.count * MMAP_PAGE);
+  return rc;
+}
 static int oc_commit_locked(void *addr, size_t len) {
   if ((uint8_t *)addr < oc_base) return 0;
   size_t first = ((uint8_t *)addr - oc_base) / MMAP_PAGE;
@@ -1528,6 +1549,12 @@ static int oc_commit_locked(void *addr, size_t len) {
   if (first >= oc_pages) return 0;
   if (first + cnt > oc_pages) cnt = oc_pages - first;
   if (!oc_runs) oc_runs = calloc(OC_RUNS_MAX, sizeof *oc_runs);
+  Spare s;
+  while (spare_pop(&g_mmap_lock, first, first + cnt, &s)) {
+    if (s.first != first || s.count != cnt) { oc_decommit_locked(oc_base + s.first * MMAP_PAGE, s.count * MMAP_PAGE); continue; }
+    if (s.state == SPARE_DIRTY) memset(addr, 0, cnt * MMAP_PAGE);
+    if (++g_spare_used == 100 || !(g_spare_used % 10000)) debugPrintf("[oc] spare blocks: %u kept, %u used again, now %zu KB\n", g_spare_kept, g_spare_used, cnt * MMAP_PAGE >> 10);
+  }
   size_t i = 0;
   while (i < cnt) {
     if (oc_committed[first + i]) { i++; continue; }
@@ -1536,6 +1563,7 @@ static int oc_commit_locked(void *addr, size_t len) {
     void *dst = oc_base + (first + i) * MMAP_PAGE;
     void *src = NULL;                                       /* no hole that long: in pieces, down to 1 MB */
     while (oc_runs && oc_runs_n < OC_RUNS_MAX && !(src = page_alloc(run * MMAP_PAGE)) && run > 256) run = (run / 2 + 15) & ~(size_t)15;
+    if (!src && (g_spare[0].state || g_spare[1].state)) { spare_unmap_locked(0, oc_pages); continue; }   /* the spares go first */
     if (!src) {
       debugPrintf("[oc] OUT OF MEMORY committing %zu KB (live %zu MB in %d runs)\n",
                   run * MMAP_PAGE >> 10, (oc_live_pages * MMAP_PAGE) >> 20, oc_runs_n);
@@ -1603,6 +1631,20 @@ static int oc_decommit_locked(void *addr, size_t len) {
   return failed;
 }
 
+// PROT_NONE: a block that is exactly one run may stay as a spare (oc_spare.h).
+static int oc_giveback_locked(void *addr, size_t len) {
+  const size_t first = ((uint8_t *)addr - oc_base) / MMAP_PAGE, cnt = (len + MMAP_PAGE - 1) / MMAP_PAGE;
+  if (bp_spare_blocks && cnt >= SPARE_MIN && !g_spare_ready) spare_start();
+  if (bp_spare_blocks && cnt >= SPARE_MIN && g_spare_ready > 0)
+    for (int r = 0; r < oc_runs_n; r++)
+      if (oc_runs[r].first == first && oc_runs[r].count == cnt) {
+        Spare out;
+        if (!spare_keep(first, cnt, &out)) break;
+        return out.count ? oc_decommit_locked(oc_base + out.first * MMAP_PAGE, out.count * MMAP_PAGE) : 0;
+      }
+  return spare_unmap_locked(first, first + cnt) | oc_decommit_locked(addr, len);
+}
+
 void bp_oc_stats(size_t *live_mb, size_t *peak_mb, size_t *given_back_mb, size_t *partial_mb, int *runs) {
   *live_mb = (oc_live_pages * MMAP_PAGE) >> 20; *peak_mb = (oc_peak_pages * MMAP_PAGE) >> 20;
   *given_back_mb = (oc_decommit_pages * MMAP_PAGE) >> 20; *partial_mb = (oc_partial_pages * MMAP_PAGE) >> 20;
@@ -1613,7 +1655,8 @@ void bp_oc_stats(size_t *live_mb, size_t *peak_mb, size_t *given_back_mb, size_t
 // the address space of every page no longer committed is reusable.
 static int oc_free_locked(void *addr, size_t len) {
   if (!oc_valid_locked(addr, len, 1)) return -1;
-  int rc = oc_decommit_locked(addr, len);
+  const size_t at = ((uint8_t *)addr - oc_base) / MMAP_PAGE;
+  int rc = spare_unmap_locked(at, at + (len + MMAP_PAGE - 1) / MMAP_PAGE) | oc_decommit_locked(addr, len);
   size_t first = ((uint8_t *)addr - oc_base) / MMAP_PAGE;
   size_t cnt   = (len + MMAP_PAGE - 1) / MMAP_PAGE;
   for (size_t i = 0; i < cnt; i++)
@@ -2034,7 +2077,7 @@ static void *mmap_fixed_anon(void *addr, size_t len, int prot) {
     mutexLock(&g_mmap_lock);
     int rc = -1;
     if (oc_valid_locked(addr, len, 0)) {
-      rc = prot == BIONIC_PROT_NONE ? oc_decommit_locked(addr, len) : oc_commit_locked(addr, len);
+      rc = prot == BIONIC_PROT_NONE ? oc_giveback_locked(addr, len) : oc_commit_locked(addr, len);
       if (!rc && prot != BIONIC_PROT_NONE) memset(addr, 0, len);
     }
     mutexUnlock(&g_mmap_lock);
@@ -2258,7 +2301,7 @@ int mprotect_fake(void *addr, size_t len, int prot) {
     mutexLock(&g_mmap_lock);
     int rc = -1;
     if (oc_valid_locked(addr, len, 0))
-      rc = prot == BIONIC_PROT_NONE ? oc_decommit_locked(addr, len) : oc_commit_locked(addr, len);
+      rc = prot == BIONIC_PROT_NONE ? oc_giveback_locked(addr, len) : oc_commit_locked(addr, len);
     mutexUnlock(&g_mmap_lock);
     if (rc) errno = ENOMEM;             /* the engine handles a refused commit; it cannot handle a false yes */
     return rc;
