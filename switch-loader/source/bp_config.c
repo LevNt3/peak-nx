@@ -63,7 +63,7 @@ void bp_config_load(void) {
     else if (!strcmp(key, "ab")) { if (*val) setenv("PEAKNX_AB", val, 1); }               /* AbTest.cs */
     else if (!strcmp(key, "profile")) setenv("SDT_PROFILE", val, 1);                       /* sdt_prof.c: samples a second */
     else if (!strcmp(key, "skip_draws")) bp_skip_draws = atoi(val);
-    else if (!strcmp(key, "gpu_profile")) { extern int bp_gpu_profile; bp_gpu_profile = atoi(val); }
+    else if (!strcmp(key, "gpu_profile")) { extern int bp_gpu_profile; bp_gpu_profile = atoi(val); extern int bp_gpu_probe; if (bp_gpu_profile == 4) { bp_gpu_profile = 1; bp_gpu_probe = 1; } }
     else if (!strcmp(key, "early_z")) { extern int bp_early_z; bp_early_z = atoi(val); }           /* vk_tweaks.c */
     else if (!strcmp(key, "trim_shaders")) { extern int bp_trim_shaders; bp_trim_shaders = atoi(val); }
     else if (!strcmp(key, "no_empty_fs")) { extern int bp_no_empty_fs; bp_no_empty_fs = atoi(val); }

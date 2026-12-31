@@ -7,7 +7,7 @@
 #include <string.h>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
-static uint64_t clock_ns, times[64][2048];
+static uint64_t clock_ns, times[64][4096];
 static uint64_t slot(VkQueryPool p) { return (uint64_t)p; }
 #define FN(name) static void name
 static VkResult vkCreateRenderPass(VkDevice d, const VkRenderPassCreateInfo *c, const void *a, VkRenderPass *o) { static uint64_t n = 0x1000; *o = (VkRenderPass)(n += 64); return 0; }
@@ -21,6 +21,7 @@ FN(vkCmdEndQuery)(VkCommandBuffer cb, VkQueryPool p, uint32_t q) { times[slot(p)
 static VkResult vkGetQueryPoolResults(VkDevice d, VkQueryPool p, uint32_t f, uint32_t n, size_t sz, void *out, VkDeviceSize st, VkQueryResultFlags fl) {
   uint64_t *o = out;
   if (n == 2) { for (int i = 0; i < 2; i++) { o[2 * i] = times[slot(p)][f + i]; o[2 * i + 1] = o[2 * i] != 0; } return 0; }
+  if (n > 2 || sz == 16) { for (uint32_t i = 0; i < n; i++) { o[2 * i] = (f + i) % 3 ? 50 : 0; o[2 * i + 1] = times[slot(p)][f + i] != 0; } return 0; }     /* occlusion: every third draw is hidden */
   if (sz != 40) { printf("counters asked for with %zu bytes\n", sz); exit(1); }
   const uint64_t v[5] = { 9000, 7000, 5000, 3000, times[slot(p)][f] }; memcpy(o, v, 40); return 0; }
 FN(vkGetPhysicalDeviceProperties)(VkPhysicalDevice d, VkPhysicalDeviceProperties *p) { memset(p, 0, sizeof *p); p->limits.timestampPeriod = 1; }
@@ -47,6 +48,7 @@ static PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice d, const char *n) { retur
 static char log_[1 << 16]; static size_t at_;
 int debugPrintf(char *f, ...) { va_list v; va_start(v, f); at_ += (size_t)vsnprintf(log_ + at_, sizeof log_ - at_, f, v); va_end(v); return 0; }
 #include "../source/gpu_prof.c"
+void bench_flip_part(void) { }
 
 static int bad;
 static void want(const char *what) { if (!strstr(log_, what)) { printf("MISSING: %s\n", what); bad = 1; } }
@@ -95,6 +97,17 @@ int main(int argc, char **argv) {
     if (bad || argc > 1) fputs(log_, stdout);
     t_pass.f = NULL;
   }
+  /* gpu_profile = 4: 6 draws in the prepass (0 and 3 hidden), 3 in the lit pass (6 hidden), once in 32 frames */
+  bp_gpu_profile = bp_gpu_probe = 1; at_ = 0; log_[0] = 0; memset(g_f, 0, sizeof g_f); g_now = 0; gpu_device(NULL, (VkDevice)(uintptr_t)64);
+  const VkAttachmentDescription a3[3] = { { .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32, .samples = 1 }, { .format = VK_FORMAT_R8G8B8A8_UNORM, .samples = 1 }, { .format = VK_FORMAT_D32_SFLOAT, .samples = 1 } };
+  const VkRenderPassCreateInfo c3 = { .attachmentCount = 3, .pAttachments = a3 }; VkRenderPass lit; p_CreateRenderPass(NULL, &c3, NULL, &lit);
+  const VkRenderPassBeginInfo l = { .renderPass = lit, .renderArea = { { 0, 0 }, { 640, 360 } } };
+  for (int f = 0; f < 64; f++) {
+    p_Begin(NULL, &l, 0); for (int i = 0; i < 6; i++) p_DrawIndexed(NULL, 3000 * (i + 1), 1, 0, 0, 0);
+    p_Next(NULL, 0); for (int i = 0; i < 3; i++) p_DrawIndexed(NULL, 9000, 1, 0, 0, 0); p_End(NULL); gpu_frame();
+  }
+  want("[probe] without a pixel: prepass 2 of 6 draws, 5 of 21 k triangles; lit pass 1 of 3 draws, 3 of 9 k triangles; 0 unread\n");
+  if (bad) fputs(log_, stdout);
   puts(bad ? "FAILED" : "ok");
   return bad;
 }

@@ -2,7 +2,7 @@
  * says how long each kind of pass took and how many draws it had, and how long the CPU sat in the calls that can block
  * (submit, fences, acquire, present) and in building pipelines. config.txt gpu_profile = 0 turns it off; 2 also counts
  * the vertices and pixels that were shaded in each pass (says what a pass waits for, costs a little); 3 also splits every pass
- * by shader, on one frame in 32. MIT. */
+ * by shader, on one frame in 32. 4 is 1, and says on one frame in 32 how much of the lit pass draws nothing. MIT. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -133,13 +133,43 @@ static Kind next_sub(VkCommandBuffer cb) { Kind k = {0}; if (t_pass.f) { k = t_p
 static void VKAPI_CALL p_Next(VkCommandBuffer cb, VkSubpassContents c) { const Kind k = next_sub(cb); vkCmdNextSubpass(cb, c); if (k.sub) begin_kind(cb, k); }
 static void VKAPI_CALL p_Next2(VkCommandBuffer cb, const VkSubpassBeginInfo *b, const VkSubpassEndInfo *e) { const Kind k = next_sub(cb); vkCmdNextSubpass2(cb, b, e); if (k.sub) begin_kind(cb, k); }
 
+/* ---- gpu_profile = 4: which draws of the depth prepass and of the lit pass leave no pixel ---- */
+#define PROBES 4096
+int bp_gpu_probe;
+static struct { VkQueryPool pool; _Atomic uint32_t n; _Atomic uint32_t at; struct { uint32_t sub, tris; } d[PROBES]; } g_probe;
+static int probing(void) {
+  if (!g_probe.pool || !t_pass.f || g_probe.at != g_now) return 0;
+  const Kind *k = &t_pass.f->p[t_pass.i].k;
+  return k->color && k->depth && k->w == 640 && k->sub < 2 && (k->ncolor > 1);
+}
+static void probe_frame(void) {          /* at present; the queries of a frame are read 20 frames later */
+  if (!g_probe.pool) return;
+  if (g_now % 32 == 0) { g_probe.n = 0; g_probe.at = g_now + 1; return; }
+  if (g_now % 32 != 20 || !g_probe.n) return;
+  const uint32_t n = g_probe.n < PROBES ? g_probe.n : PROBES; uint32_t all[2] = {0}, none[2] = {0}, lost = 0; uint64_t t[2] = {0}, tn[2] = {0};
+  static uint64_t q[2 * PROBES];
+  vkGetQueryPoolResults(g_dev, g_probe.pool, 0, n, n * 16, q, 16, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+  for (uint32_t i = 0; i < n; i++) {
+    const uint32_t s = g_probe.d[i].sub; if (!q[2 * i + 1]) { lost++; continue; }
+    all[s]++; t[s] += g_probe.d[i].tris; if (!q[2 * i]) { none[s]++; tn[s] += g_probe.d[i].tris; }
+  }
+  debugPrintf("[probe] without a pixel: prepass %u of %u draws, %lu of %lu k triangles; lit pass %u of %u draws, %lu of %lu k triangles; %u unread\n",
+              none[0], all[0], tn[0] / 1000, t[0] / 1000, none[1], all[1], tn[1] / 1000, t[1] / 1000, lost);
+  vkResetQueryPool(g_dev, g_probe.pool, 0, PROBES); g_probe.n = 0;
+}
 /* draws: secondary command buffers are recorded elsewhere, so the frame's total is kept as well */
 static inline void drew(uint64_t tris, uint32_t indirect) {
   if (t_pass.f) { t_pass.draws++; t_pass.tris += tris; t_pass.indirect += indirect; }
   else { g_draws++; g_tris += tris; g_indirect += indirect; }
 }
 static void VKAPI_CALL p_Draw(VkCommandBuffer cb, uint32_t v, uint32_t n, uint32_t fv, uint32_t fi) { seg_draw(cb, (uint64_t)v / 3 * n); drew((uint64_t)v / 3 * n, 0); vkCmdDraw(cb, v, n, fv, fi); }
-static void VKAPI_CALL p_DrawIndexed(VkCommandBuffer cb, uint32_t c, uint32_t n, uint32_t fi, int32_t vo, uint32_t fin) { seg_draw(cb, (uint64_t)c / 3 * n); drew((uint64_t)c / 3 * n, 0); vkCmdDrawIndexed(cb, c, n, fi, vo, fin); }
+static void VKAPI_CALL p_DrawIndexed(VkCommandBuffer cb, uint32_t c, uint32_t n, uint32_t fi, int32_t vo, uint32_t fin) {
+  seg_draw(cb, (uint64_t)c / 3 * n); drew((uint64_t)c / 3 * n, 0);
+  uint32_t i = PROBES; if (probing()) i = g_probe.n++;
+  if (i < PROBES) { g_probe.d[i].sub = t_pass.f->p[t_pass.i].k.sub; g_probe.d[i].tris = c / 3 * n; vkCmdBeginQuery(cb, g_probe.pool, i, 0); }
+  vkCmdDrawIndexed(cb, c, n, fi, vo, fin);
+  if (i < PROBES) vkCmdEndQuery(cb, g_probe.pool, i);
+}
 static void VKAPI_CALL p_DrawIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { seg_draw(cb, 0); drew(0, 1); vkCmdDrawIndirect(cb, b, o, n, s); }
 static void VKAPI_CALL p_DrawIndexedIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { seg_draw(cb, 0); drew(0, 1); vkCmdDrawIndexedIndirect(cb, b, o, n, s); }
 static void VKAPI_CALL p_Dispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) { g_dispatches++; begin_kind(cb, (Kind){ .w = x, .h = y, .samples = z }); vkCmdDispatch(cb, x, y, z); pass_end(cb); }
@@ -186,6 +216,8 @@ void gpu_device(VkPhysicalDevice pd, VkDevice d) {
     if (vkCreateQueryPool(d, &t, NULL, &g_seg.times) == VK_SUCCESS && vkCreateQueryPool(d, &s, NULL, &g_seg.stats) == VK_SUCCESS) { vkResetQueryPool(d, g_seg.times, 0, 2 * SEGS); vkResetQueryPool(d, g_seg.stats, 0, SEGS); }
     else { g_seg.stats = VK_NULL_HANDLE; debugPrintf("[gpu] no counters by shader\n"); }
   }
+  const VkQueryPoolCreateInfo oi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_OCCLUSION, PROBES, 0 };
+  if (bp_gpu_probe) { if (vkCreateQueryPool(d, &oi, NULL, &g_probe.pool) == VK_SUCCESS) vkResetQueryPool(d, g_probe.pool, 0, PROBES); else g_probe.pool = VK_NULL_HANDLE; }
   g_dev = d;
 }
 static Sum *sum_of(const Kind *w) {
@@ -229,6 +261,7 @@ void gpu_frame(void) {                     /* render thread, at present */
   if (f->stats) vkResetQueryPool(g_dev, f->stats, 0, PASSES);
   f->n = 0;
   f->split = g_seg.stats && (g_now + 1) % SPLIT_EVERY == 0;
+  probe_frame();
   g_now++;
 }
 static int g_marks;
