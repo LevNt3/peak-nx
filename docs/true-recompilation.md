@@ -377,6 +377,9 @@ That run ended early with a lost GPU device (`submit returned -4`), then a crash
 taken out of the code again: switching `lift_wind` during a run, and letting FMOD mix right after the game's sound update. The cause is not proven.
 It stopped within about a second of the second one being switched on for the first time; the first one had a real fault as well (it kept
 pairs of pipelines by handle and did not forget destroyed ones, so a handle that was used again could bind the wrong pipeline). The defaults do not use either.
+Read again later: `lift_wind` did not change at that moment, it was off before and after, and the lost device came before the crash in the swap chain. Nothing in the sound code touches the GPU,
+and no write outside its buffers was found. So the log speaks for the sound switch and the code for the pipelines. Mixing in one go could not have worked anyway: a buffer of 10.7 ms takes 8.9 ms
+to mix, so there is no gap long enough, and the mixing thread, which runs above the engine's threads, would hardly leave core 2.
 
 The defaults once more (31 Dec, a third start, `gpu_profile = 4`, closed cleanly, 12 parts a view, the first left out): 71.7 ms, 14.0 fps at the mountain and 37.5 ms,
 26.7 fps at the sea. The same evaluation gives 75.8 and 76.3 ms for two starts of island11 and 74.4 ms for the other full start with the defaults. So the
@@ -400,7 +403,8 @@ Vertices never change, and meshes used by a collider are left alone. Only meshes
 - Memory: 1.7 MB more in Level_144 (148 meshes), and for a moment while loading up to about 22 MB. Loading: 1.1 s on the laptop, an estimated 4 to 5 s on the Switch.
 - Pictures from Unity's own Linux player, clock stopped, seven places on a walk towards the mountain: without `far_mesh` two pictures are identical. With 1 pixel the engine
   draws 20 % fewer triangles over all passes and 0.01 to 0.08 % of the pixels change by more than a tenth; no holes seen between rocks. What can be found: very distant ropes, thinner than
-  a pixel, show as a dotted line. With 2 pixels (29 % fewer) they become clear brown streaks. The change from one list to the next while walking was not judged.
+  a pixel, show as a dotted line. With 2 pixels (29 % fewer) they become clear brown streaks. A walk of 25 m in steps of 25 cm,
+  with all lists switching at once: as many blocks of the picture change suddenly as without (14,892 and 14,895 of 349,200).
 - `check_install.py --start far-speed0`, `far-speed1`, `far-look0`, `far-look1` make the settings for one comparison: measured and filmed, without and with `lift_wind`.
 
 **Zcull** already works in the prepass and not in the lit pass, which loads its depth. `keep_zcull = 1` forces it on there from the loader: at most 1 ms, inside the noise.
@@ -408,7 +412,10 @@ Vertices never change, and meshes used by a collider are left alone. Only meshes
 **Sound.** The sound thread is busy 83 % of the time on core 2: 57 % of that is decoding compressed (Vorbis) sounds while they play, 13 % a pitch shifter, 8 % reverb. While it
 mixes, it holds the lock that the main thread waits for (3.7 % of its time). No gaps on the island. Long sounds are decoded while playing because that saves 237 MB in a level
 (`clip_loaded`). Next idea, not built: decode ahead on another core into small buffers, the same samples without the memory. Estimated 1 to 1.5 ms at the sea, nothing at
-the mountain, where the GPU is the limit.
+the mountain, where the GPU is the limit. Plan: Unity's FMOD reaches the decoder only through the callbacks of `FMOD::CodecVorbis` (read, set position, reset, close). The loader can stand in front of
+them with a small ring and a lock for each open decoder; a thread below the engine's priority on core 1 fills the rings, a read takes what is there and decodes the rest itself, and a new position,
+reset or close empties the ring under the lock. To settle first: whether a decoder shares its file position with others, and what loops ask for. No waiting for the game's update, no change to
+buffers or to the mixing thread, so nothing of `sound_gap` comes back.
 
 Pictures of the same flight (`bench = pictures`, `ab = shadow=1024`, `lift_wind = 1`): foliage without holes or missing leaves next to the film of island10,
 whose camera stood slightly differently. With `shadow=1024` the shadows of palm leaves are a little softer and small spots of sun on trunks disappear.
