@@ -204,6 +204,13 @@ static class Tests
         }
         public void Keep() { keeps++; if (held) kept++; }
         public void Release() { held = false; }
+        public readonly System.Collections.Generic.List<string> film = new(); string where;
+        public void Fly(float heading, float metres) { Check(held, "flies while held"); where = heading + " " + metres; }
+        public System.Collections.IEnumerator Picture(string file)
+        {
+            if (file != null) { Check(Time.captureDeltaTime > 0 && (AbTest.Now != "") == file.EndsWith("fade0"), "the clock steps, and the word is on when the file says so"); film.Add(file + " " + where); }
+            yield break;
+        }
         public void Begin() => StartCoroutine(Go());
         System.Collections.IEnumerator Go() { yield return IslandRoute.Run(this); closed = true; }
         void Update() { if (!closed && IslandRoute.Ended(this, button)) { StopAllCoroutines(); closed = true; } }
@@ -226,6 +233,22 @@ static class Tests
         Check(Marks.All(m => m.Contains("moved 0.00 m 0.0 deg, at 16.0 3.0 -373.0 facing " + (m.EndsWith("mountain") ? "0 345" : "180 0"))), "the same two views every time: " + Marks[0] + " / " + Marks.Last());
         Check(isle.kept > 145 * Marks.Length - 10, "the sun is held all the time");
         Console.WriteLine($"  {n} frames, {Marks.Length} parts, e.g. {Marks[1]}");
+    }
+
+    static void Pictures()
+    {
+        Environment.SetEnvironmentVariable("BENCH", "pictures"); Check(IslandRoute.On && IslandRoute.Pictures, "bench = pictures saves nothing either");
+        Route("fade=0"); Environment.SetEnvironmentVariable("BENCH", "pictures"); string before = State(); Play(100000);
+        Check(isle.closed && !isle.held && State() == before && AbTest.Now == "" && Time.captureDeltaTime == 0 && LastLog.EndsWith("route: done"), "ends and leaves nothing behind: " + LastLog);
+        var parts = isle.film.GroupBy(p => p.Split(' ')[0]).ToDictionary(g => g.Key, g => g.Select(p => p.Substring(p.IndexOf(' '))).ToList());
+        Check(string.Join(" ", parts.Keys) == "forward.0.plain forward.1.fade0 forward.2.plain beach.0.plain beach.1.fade0 beach.2.plain", string.Join(" ", parts.Keys));
+        foreach (var f in IslandRoute.Flights) Check(parts[f.name + ".0.plain"].Count == f.frames && parts[f.name + ".0.plain"].SequenceEqual(parts[f.name + ".1.fade0"]) && parts[f.name + ".0.plain"].SequenceEqual(parts[f.name + ".2.plain"]), "the same way three times: " + f.name);
+        foreach (int at in new[] { 80, 300, 500 })
+        {
+            Route("fade=0"); Environment.SetEnvironmentVariable("BENCH", "pictures"); before = State(); Play(at); isle.button = true; Play(3);
+            Check(isle.closed && !isle.held && State() == before && AbTest.Now == "" && Time.captureDeltaTime == 0, $"cut short at {at}: everything is back");
+        }
+        Environment.SetEnvironmentVariable("BENCH", null);
     }
 
     static void RouteWithoutWords()
@@ -262,7 +285,7 @@ static class Tests
 
     static int Main()
     {
-        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, LowWater, Together, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, RouteCutShort, RouteThatNeverStarts })
+        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, LowWater, Together, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, Pictures, RouteCutShort, RouteThatNeverStarts })
         {
             Console.WriteLine(test.Method.Name);
             try { test(); } catch (Exception e) { failed++; Console.WriteLine("  FAILED: " + e); }

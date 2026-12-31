@@ -36,6 +36,7 @@ ASIDE, CONFIG_BACKUP = ".replaced", ".pre-island"
 TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"}, 2: {"fps": "1", "gpu_profile": "1", "profile": "100"},
         "route": {"fps": "1", "gpu_profile": "1", "bench": "island", "ab": "fade=0 fade=0+shadow=1024"},       # plays by itself: IslandRoute.cs
         "look": {"fps": "1", "profile": "100", "render_test": "fade=0"},        # normal play, saves as always: a person looks at the picture without cross-fades
+        "pictures": {"bench": "pictures", "ab": "fade=0"},     # flies the same way with and without it and keeps every frame (IslandRoute.cs)
         "shaders": {"fps": "1", "gpu_profile": "3", "no_empty_fs": "1", "bench": "island"}}      # the same way without ab, but counts by shader (gpu_prof.c)
 DEFAULTS = "ab profile render_test shader_swap bench bench_limit skip_draws early_z trim_shaders no_empty_fs keep_zcull fps gpu_profile".split()    # absent: as shipped
 ROUTE = b"bench = island: the game plays by itself"       # in the loaders that know it (bp_config.c)
@@ -284,6 +285,7 @@ def main():
     if a.ask: return print(json.dumps(questions(items), indent=1))
     if a.config:
         if a.start in ("route", "shaders") and ROUTE not in (a.folder / NRO[1:]).read_bytes(): stop("config.txt", ["this loader does not know bench = island: PEAK would run the old benchmark, and save"])
+        if a.start == "pictures" and b"[config] bench = pictures" not in (a.folder / NRO[1:]).read_bytes(): stop("config.txt", ["this loader does not know bench = pictures: PEAK would be played, and save"])
         text = config_for(a.config.read_text(), a.start); bad = check_config(text, a.start)
         if bad: stop("config.txt", bad)
         if a.out:

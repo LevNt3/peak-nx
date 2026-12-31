@@ -67,6 +67,8 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `bench = 1` — run the self-playing graphics benchmark (`PlayTest.cs`, playtest builds only).
 - `bench = island` — the game measures the island by itself and closes, about 10 minutes (see "Island pass"). It saves nothing. Take
   the line out again to play.
+- `bench = pictures` with `ab = fade=0` — for looking instead of measuring: the camera flies the same way without the word, with it and
+  without it again, and the game keeps every frame in `files/pictures/` (JPEGs one after another, each after its length in 4 bytes). Saves nothing either.
 
 ## Changes to the game
 

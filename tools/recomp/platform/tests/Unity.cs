@@ -74,7 +74,7 @@ namespace UnityEngine
         public static int RoundToInt(float a) => (int)MathF.Round(a);
     }
     public static class Application { public static void Quit() { } }
-    public static class Time { public static int frameCount; public static float realtimeSinceStartup; }
+    public static class Time { public static int frameCount; public static float realtimeSinceStartup, captureDeltaTime; }
     public static class Screen { public static int width = 1280, height = 720; }
     public static class Debug { internal static readonly List<string> Lines = new List<string>(); public static void Log(object o) => Lines.Add(o + ""); }
     public static class QualitySettings { public static float lodBias = 0.85f; }

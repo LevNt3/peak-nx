@@ -1,5 +1,5 @@
 // Test-only driver: plays PEAK's real menus and a run with a virtual gamepad and saves screenshots.
-// Asleep unless config.txt has bench = 1 or bench = island (platform/IslandRoute.cs), or env.txt has PLAYTEST=1 or TOUR=<level>, so a test build can also be played.
+// Asleep unless config.txt has bench = 1, bench = island or bench = pictures (platform/IslandRoute.cs), or env.txt has PLAYTEST=1 or TOUR=<level>, so a test build can also be played.
 using System; using System.Collections; using System.IO; using System.Linq; using UnityEngine; using UnityEngine.InputSystem; using UnityEngine.InputSystem.LowLevel; using UnityEngine.Profiling; using UnityEngine.SceneManagement; using UnityEngine.UI; using Zorro.Core;
 public class PlayTest : MonoBehaviour {
   static string Out => Environment.GetEnvironmentVariable("PROBE_OUT") ?? Application.persistentDataPath;
@@ -24,7 +24,15 @@ public class PlayTest : MonoBehaviour {
     public void Hold(float yaw,float pitch){ var c=MainCamera.instance.transform; at??=c.position; if(!cam) cam=new GameObject("PeakNx.View").AddComponent<CameraOverride>();
       cam.fov=c.GetComponent<Camera>().fieldOfView; cam.transform.SetPositionAndRotation(at.Value,Quaternion.Euler(-pitch,yaw,0)); cam.DoOverride(); Keep(); }
     public void Keep(){ if(cam&&DayNightManager.instance) DayNightManager.instance.timeOfDay=Hour; }
-    public void Release(){ if(!cam) return; if(MainCamera.instance) MainCamera.instance.SetCameraOverride(null); Destroy(cam.gameObject); cam=null; }
+    // Above everything within 5 m of the way, smoothed: the same way every time, and never inside a rock.
+    float Ground(Vector3 p)=>Physics.Raycast(new Vector3(p.x,at.Value.y+120,p.z),Vector3.down,out var h,240,HelperFunctions.terrainMapMask,QueryTriggerInteraction.Ignore)?h.point.y:at.Value.y-1.7f;
+    public void Fly(float heading,float metres){ if(!cam) return; var d=Quaternion.Euler(0,heading,0)*Vector3.forward; var g=new float[19]; for(int i=0;i<19;i++) g[i]=Ground(at.Value+d*(metres+i-9));
+      float y=0; for(int i=0;i<9;i++) y+=g.Skip(i).Take(11).Max()/9; var p=at.Value+d*metres; p.y=y+2.2f; cam.transform.position=p; Keep(); }
+    FileStream film; string filming;
+    public IEnumerator Picture(string file){ if(file==null){ film?.Dispose(); film=null; filming=null; yield break; } yield return new WaitForEndOfFrame();
+      if(filming!=file){ film?.Dispose(); var dir=Path.Combine(Out,"pictures"); Directory.CreateDirectory(dir); film=new FileStream(Path.Combine(dir,file+".jpgs"),FileMode.Create); filming=file; }
+      var x=ScreenCapture.CaptureScreenshotAsTexture(); var b=ImageConversion.EncodeToJPG(x,95); UnityEngine.Object.Destroy(x); film.Write(BitConverter.GetBytes(b.Length),0,4); film.Write(b,0,b.Length); }
+    public void Release(){ film?.Dispose(); film=null; filming=null; if(!cam) return; if(MainCamera.instance) MainCamera.instance.SetCameraOverride(null); Destroy(cam.gameObject); cam=null; }
   }
   static void Pin(int level){ var maps=SingletonAsset<MapBaker>.Instance; NextLevelService.debugLevelIndexOffset=level-GameHandler.GetService<NextLevelService>().NextLevelIndexOrFallback%maps.ScenePaths.Length; if(NextLevelService.debugLevelIndexOffset<0) NextLevelService.debugLevelIndexOffset+=maps.ScenePaths.Length; }
   int shot;

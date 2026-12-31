@@ -54,6 +54,7 @@ void bp_config_load(void) {
     } else if (!strcmp(key, "buttons")) peak_buttons_by_position = !strcmp(val, "position");
     else if (!strcmp(key, "bench")) {                                                        /* test builds: PlayTest.cs */
       if (!strcmp(val, "island")) { setenv("BENCH", "island", 1); bp_no_saves = 1; }        /* IslandRoute.cs */
+      else if (!strcmp(val, "pictures")) { setenv("BENCH", "pictures", 1); bp_no_saves = 1; debugPrintf("[config] bench = pictures\n"); }
       else if (atoi(val)) setenv("BENCH", "1", 1);
     }
     else if (!strcmp(key, "bench_limit")) { const int s = atoi(val); if (s >= 30 && s < bp_bench_limit) bp_bench_limit = s; }

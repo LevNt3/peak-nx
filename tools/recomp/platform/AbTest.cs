@@ -36,6 +36,15 @@ namespace PeakNx
             u?.Invoke();
         }
 
+        // For pictures (IslandRoute.cs): on until Restore. False if it changes nothing.
+        internal static bool Switch(string word)
+        {
+            Restore();
+            undo = Change(word);
+            if (undo != null) Now = word;
+            return undo != null;
+        }
+
         internal static List<string> Words() => new List<string>((Environment.GetEnvironmentVariable("PEAKNX_AB") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
         // One view of the route: a part without any word before, between and after the others, at least three.
