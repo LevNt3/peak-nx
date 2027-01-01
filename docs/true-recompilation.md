@@ -67,8 +67,8 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `early_prepass = 1` — the GPU gets the depth prepass before the lit pass has been recorded (see "Frame pacing"). Needs `early_submit`. The picture stays the same.
   Off by default: not run on a Switch yet.
 - `early_submit = 0`, `spare_blocks = 0` — turn off two savings that are on by default and change nothing in the picture (see "Frame pacing").
-- `late_free = 4` — memory leaves the GPU's address space that many pictures later instead of at once (0 to 8, at most 64 MB kept). Off by default: an attempt at the lost GPU
-  (see "The lost GPU"), not run on a Switch yet.
+- `late_free = 4` — memory leaves the GPU's address space that many pictures later instead of at once (0 to 8, at most 64 MB kept). Off by default: it avoided the lost GPU
+  (see "The lost GPU") before the cause was known.
 - `cpu=`, `gpu=`, `mem=` in `ab`, only together with `bench = island` — tries higher clocks (MHz) through an installed sys-clk (`clocks.h`, not run on a Switch yet). At most
   CPU 1785, GPU 768 and memory 1600, speeds that Nintendo uses itself; anything above is refused, and sys-clk's own limits stay. The entry in sys-clk's `config.ini` is for the title that PEAK
   runs under and is taken out again at the end. That title is the game started to open the homebrew menu, so an entry that stays would speed up that game as well. It ends by itself at 80 °C, or when
@@ -416,18 +416,28 @@ With `lift_wind` on, `shadow=1024` makes the shadow map faster (7.1 to 4.3 ms) b
   turns to the mountain and the work jumps from about 470 to 1,800 draws. Common to both builds: `early_submit` and `spare_blocks`, which are on by default since 31 December, and `gpu_profile = 1`. The same
   turn went well in all other runs. Which of them is to blame, if any, is not known. It does not speak against `early_prepass` by itself, which was off at that moment, but had been used in that start.
 
-**The lost GPU** (1 January 2027; not solved, next run prepared).
+**The lost GPU** (1 January 2027: cause found; the fix has not run on a Switch yet).
 
-- Counted in the logs: with `early_submit` the turn from the sea to the mountain went well 14 times and lost the GPU twice. Without it and `spare_blocks`, in older builds, it went well 27 times out of 27.
-  If the two options had nothing to do with it, such a split would still happen in about 1 of 8 cases: a hint, no proof. `gpu_profile` was on in all of them, and it is on by default.
-- Known: nothing unusual in the numbers before either loss; the first sign is the submit that fails, right after the last part at the sea. The crash in Unity's swap chain follows from it.
-- Not known: what kind of fault it was. The driver knows, but a release build of it drops its error lines. `gpu_fault.c` now takes them (always on, silent otherwise): kind of fault and its words, the last
-  300 mappings, releases and submits with their addresses, and the passes that the GPU had begun and not finished.
-- Read and found in order: how the engine counts submits and gives objects back with the extra submit of `early_submit`, the driver's command memory, queue length and fences, `spare_blocks` (memory of the
-  processor only), the GPU timer's queries. Reading is not proof.
-- Best guess: memory is released while the GPU still reads it. On Linux the kernel waits with that by itself, on Horizon the address is gone at once, and the turn is where most changes. `late_free` tests it.
-- The run: `bench = turns` as installed, then with `late_free = 4`, `early_submit = 0`, `spare_blocks = 0` and `gpu_profile = 0`, one each (`check_install.py --start turns`, `turns-late`, ...).
-- At 2 losses in 16 turns, 23 turns without one speak for a fix with 95 % and 35 with 99 %. The true rate may be much lower: 60 rule out 5 % and more, and 150 to 190 are needed before it counts as solved.
+The run (island15, `bench = turns`, stock clocks): from the sea to the mountain up to 60 times a start, one thing changed each.
+
+| start | turns without a loss | lost |
+|---|---|---|
+| as installed | 15 | yes |
+| `late_free = 4` | 60 | no |
+| `early_submit = 0` | 60 | no |
+| `spare_blocks = 0` | 2 | yes |
+| `gpu_profile = 0` | 10 | yes |
+
+- Proven: all three losses are memory faults of the GPU, and each address lies in a block that had been released 44 to 46 ms before, in the middle of the picture that was being drawn
+  (`gpu_fault.c` records this; silent without a loss). `spare_blocks` and the GPU timer are not needed for it, `early_submit` is: with it 5 losses in 46 turns over all runs, without it none in 87
+  (by chance: 0.4 %). Memory that goes away four pictures later (`late_free`) avoids it.
+- Explanation, from reading the engine, which fits all of that: Unity numbers its submits and marks what a command uses with the number. After a submit its submit thread frees deleted objects whose
+  number the GPU has finished. Render jobs mark late, while they record. With one submit a picture that is safe. `early_submit` added submits in the middle, so an object deleted in this picture,
+  whose mark was still that of the picture before, was freed while a job recorded its last use. Which objects they were (blocks of 0.6 to 1.6 MB, replaced when the view changes) is not known.
+- Fix: an early part carries the number of the picture before, the number goes up only when the picture is complete, and nothing is freed before that, which are the engine's own rules again
+  (`submit_part`, `free_finished` in `engine_patch.c`).
+- Until that is confirmed `early_submit = 0` in config.txt avoids it. The same 18,000 pictures took 1,052 s with it instead of 992 s (the start with `late_free`), loading included: about 3 ms a picture, or 6 %.
+- To confirm: at 5 losses in 46 turns, 27 turns without one speak for the fix with 95 % and 41 with 99 %. 180 would rule out anything above 1.7 %.
 
 The earlier run ended early with a lost GPU device (`submit returned -4`), then a crash in Unity's swap chain. It used two experiments that were
 taken out of the code again: switching `lift_wind` during a run, and letting FMOD mix right after the game's sound update. The cause is not proven.
