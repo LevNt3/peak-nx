@@ -363,7 +363,7 @@ frame was handed over, about 80 ms at the mountain. Three changes (31 Dec, one s
 - `early_submit = <ms>`: the loader hands over the recorded passes after a pass ends, at most once every so many ms. The GPU starts sooner, but then waits
   about 7 ms in the middle of a frame at the mountain with `lift_wind` on.
 - `spare_blocks`: Unity takes and gives back one block of 4.9 MB in every frame. Clearing and mapping it took 4.7 % of the main thread's time, now 0.15 % (`oc_spare.h`).
-- `early_prepass = 1` (1 Jan 2027, built and tested on a PC, not on a Switch): Unity joins prepass and lit pass into one render pass, and the loader can hand work over only
+- `early_prepass = 1` (1 Jan 2027, first tested on a PC; measured on the Switch below): Unity joins prepass and lit pass into one render pass, and the loader can hand work over only
   between two. An empty pass between them (`EarlyPrepass.cs`) keeps them apart, so the GPU can draw the depths while the lit pass is still being recorded. Estimated
   1.5 to 4 ms with `lift_wind`. Checked in Unity's own Linux player with Level_144, the port's graphics settings and the engine's own `GfxDeviceVK::Flush` after every render pass:
   five render passes become six; pictures at four places are the same to the last bit, with it, without it and without any early submit. A stress run under the Vulkan
@@ -384,7 +384,32 @@ A later run compared settings within one start (31 Dec, medians of one part each
 
 With `lift_wind` on, `shadow=1024` makes the shadow map faster (7.1 to 4.3 ms) but hardly the frame: the GPU then waits longer in the middle of a frame.
 
-That run ended early with a lost GPU device (`submit returned -4`), then a crash in Unity's swap chain. It used two experiments that were
+**Run of 1 January** (island14 = e996f5a, stock clocks, same spot; changes are against the parts without the option right before and after, in the same start, 3 rounds):
+
+| start | setting | mountain | change | sea |
+|---|---|---|---|---|
+| 1 | the default | 71.6 ms, 14.0 fps | | 41.4 ms, 24.2 fps |
+| 1 | `far_mesh` | 69.1 ms, 14.5 fps | -2.1 (-3.2 to -1.3) | no change |
+| 1 | `early_prepass` | 71.1 ms, 14.1 fps | -0.1 (-0.4 to +0.1) | no change |
+| 1 | both | 68.4 ms, 14.6 fps | -3.3 (-3.7 to -2.7) | no change |
+| 2 | `lift_wind` | 68.3 ms, 14.6 fps | -3.3 against start 1, -4.4 against start 5 | 41.2 ms, 24.2 fps |
+| 2 | `lift_wind`, `far_mesh` | 66.1 ms, 15.1 fps | -1.7 (-2.8 to -0.9) | no change |
+| 2 | `lift_wind`, `early_prepass` | 63.5 ms, 15.7 fps | **-5.4** (-5.8 to -5.0) | no change |
+| 2 | all three | 61.8 ms, 16.2 fps | -7.1 (-7.2 to -7.0) | no change |
+| 5 | the default again (2 rounds, then a lost GPU) | 72.7 ms, 13.8 fps | | 40.4 ms, 24.8 fps |
+
+- Two equal starts (1 and 5) differ by 1.0 ms at both views. At the sea every change is within the noise: the GPU does not limit it.
+- Why `early_prepass` needs `lift_wind`: with it the GPU stood idle for 6.6 ms in the middle of a frame, waiting for the lit pass; `early_prepass` leaves 0.9 ms. Without `lift_wind` there is hardly a gap to fill.
+- Pictures, `early_prepass`: with the clock stopped two pictures with the same setting already differ by 1.23 to 1.34 of 255 on average (not so on a PC), pictures with and without it by 1.20 to 1.33.
+  So no change can be seen or measured, but "the same to the last bit" is only shown on the PC.
+- Pictures, `lift_wind`: films of two starts at the same clock; no difference found in scenery, leaves and shadows. Fruit in the trees is placed anew in each start.
+- Pictures, `far_mesh`: an orange-brown streak about 40 pixels long next to a white pillar on the mountain, in both starts, never without it: a fault, probably a bridge or rope that is
+  simplified too far. The pictures on the PC did not show it. It stays off until that is fixed.
+- **The GPU was lost again** (`submit returned -4`) in start 5, with no option on, after 400 s. Both losses, this one and the one below, came right after the last part at the sea, when the camera
+  turns to the mountain and the work jumps from about 470 to 1,800 draws. Common to both builds: `early_submit` and `spare_blocks`, which are on by default since 31 December, and `gpu_profile = 1`. The same
+  turn went well in all other runs. Which of them is to blame, if any, is not known. It does not speak against `early_prepass` by itself, which was off at that moment, but had been used in that start.
+
+The earlier run ended early with a lost GPU device (`submit returned -4`), then a crash in Unity's swap chain. It used two experiments that were
 taken out of the code again: switching `lift_wind` during a run, and letting FMOD mix right after the game's sound update. The cause is not proven.
 It stopped within about a second of the second one being switched on for the first time; the first one had a real fault as well (it kept
 pairs of pipelines by handle and did not forget destroyed ones, so a handle that was used again could bind the wrong pipeline). The defaults do not use either.
@@ -405,7 +430,7 @@ of 662 draws would cost an estimated 2 to 3 ms (NVK does it with a copy each tim
 Splitting the big draws needs culling of single objects, which is what Unity's occlusion does and what was slower. Fewer triangles far away
 (next) is the better lead.
 
-**Simplified far meshes** (`far_mesh`, 31 Dec, built and tested on a PC, not on a Switch). While a level loads, `FarMesh.cs` makes coarser triangle lists from the user's
+**Simplified far meshes** (`far_mesh`, 31 Dec, built and tested on a PC; on the Switch it has a visible fault, see "Run of 1 January"). While a level loads, `FarMesh.cs` makes coarser triangle lists from the user's
 own meshes with meshoptimizer (`switch-loader/source/far_mesh.cpp`) and adds them to the same mesh as Unity 6 "Mesh LOD"; the engine picks one by size on screen.
 Vertices never change, and meshes used by a collider are left alone. Only meshes that a level has at least 40 of are worth the loading time.
 
