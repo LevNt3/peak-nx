@@ -27,7 +27,7 @@ static void note(int what, uint64_t a, uint64_t b) {       /* any thread; a torn
   const uint32_t i = g_at++ % TRAIL;
   g_trail[i].tick = armGetSystemTick(); g_trail[i].a = a; g_trail[i].b = b; g_trail[i].what = what;
 }
-static void print_trail(void) {
+static void print_trail(uint64_t address) {
   static const char *const WHAT[] = { "map  ", "unmap", "submit", "picture" };
   static _Atomic int done;
   if (done++) return;
@@ -37,6 +37,11 @@ static void print_trail(void) {
   for (uint32_t i = end > 300 ? end - 300 : 0; i != end; i++) {
     const uint32_t k = i % TRAIL;
     debugPrintf("[fault] %8.2f %s %lx %s%lx\n", (double)armTicksToNs(now - g_trail[k].tick) / 1e6, WHAT[g_trail[k].what], g_trail[k].a, g_trail[k].what < SUBMIT ? "+" : "", g_trail[k].b);
+  }
+  for (uint32_t i = end > TRAIL ? end - TRAIL : 0; address && i != end; i++) {
+    const uint32_t k = i % TRAIL;
+    if (g_trail[k].what == UNMAP && address - g_trail[k].a < g_trail[k].b)
+      debugPrintf("[fault] %lx lies in memory that was released %.2f ms ago: %lx +%lx\n", address, (double)armTicksToNs(now - g_trail[k].tick) / 1e6, g_trail[k].a, g_trail[k].b);
   }
   gpu_under_way();
   debug_log_flush();
@@ -50,7 +55,10 @@ void __wrap_nouveau_horizon_log(void *dev, int level, const char *format, ...) {
   char b[512]; va_list v;
   va_start(v, format); vsnprintf(b, sizeof b, format, v); va_end(v);
   debugPrintf("[fault] driver: %s\n", b);
-  if (strstr(b, " lost: ")) print_trail();
+  const char *lost = strstr(b, " lost: ");
+  unsigned hi = 0, lo = 0;
+  if (lost && (lost = strstr(lost, "error={")) && (lost = strstr(lost, "info=["))) sscanf(lost, "info=[%*x,%x,%x", &hi, &lo);      /* a memory fault: where */
+  if (strstr(b, " lost: ")) print_trail((uint64_t)hi << 32 | lo);
 }
 int __wrap_nouveau_horizon_channel_submit(void *ch, int mode, Fence *fence) {
   const int r = __real_nouveau_horizon_channel_submit(ch, mode, fence);
@@ -61,7 +69,7 @@ int __wrap_nouveau_horizon_channel_submit(void *ch, int mode, Fence *fence) {
   nouveau_horizon_channel_get_error(ch, &e);
   for (int i = 0; i < 31; i++) at += snprintf(b + at, sizeof b - (size_t)at, " %x", e.info[i]);
   debugPrintf("[fault] submit failed, status %d: result %x, notification %u (31: memory fault, 8: time-out, 13: graphics, 32: command), error type %u:%s\n", r, e.native, e.note, e.type, b);
-  print_trail();
+  print_trail((uint64_t)e.info[1] << 32 | e.info[2]);
   return r;
 }
 

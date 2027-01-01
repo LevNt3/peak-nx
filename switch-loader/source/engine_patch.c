@@ -68,15 +68,30 @@ static void java_call(void ***method) {
 /* early_submit (config.txt, milliseconds, 0: off). Unity hands a frame to the GPU in one piece, when the render thread has recorded all of it.
  * On an island that is about 8 ms after the GPU finished the frame before, and it waits. Here GfxDevice::EndRenderPass also hands over what is
  * recorded so far, if the last time was at least so long ago, through the engine's own GfxDeviceVK::Flush (GL.Flush). The commands and their
- * order stay the same, and only a submit that presents counts for maxQueuedFrames, so a picture is not shown later than before. */
+ * order stay the same, and only a submit that presents counts for maxQueuedFrames, so a picture is not shown later than before.
+ * Unity numbers its submits, marks what a command uses with the number, and after a submit its submit thread frees deleted objects whose number
+ * the GPU has finished. Render jobs mark late, while they record. With one submit a picture that is safe: whatever is being recorded was last
+ * used in a picture that is not finished. After a submit in the middle it is not, and memory went away under the GPU (the lost GPU, January
+ * 2027). So an early part counts as belonging to the picture before, the number stays, and nothing is freed until the picture is complete. */
 int bp_early_submit = 1;
 static void (*end_render_pass_orig)(void *);
+static int g_early;                                     /* render thread: this submit is an early part */
+static void submit_part(void *tasks, void *fence, void *semaphore, uint64_t number[2], int presents) {
+  const uint64_t before[2] = { number[0] - 1, number[1] };     /* copied by the callee */
+  ((void (*)(void *, void *, void *, const uint64_t *, int))ENGINE(0x1237e04))(tasks, fence, semaphore, g_early ? before : number, presents);
+  if (!g_early) ++number[0];                            /* in place of the caller; never lower, not even for a moment: the jobs read it */
+}
+static void free_finished(void *tasks) {
+  if (!g_early) ((void (*)(void *))ENGINE(0x12386f4))(tasks);
+}
 static void end_render_pass(void *device) {
   end_render_pass_orig(device);
   if (*(uintptr_t *)(*(uintptr_t *)device + 0xb70) != ENGINE(0x12880ac)) return;       /* the main thread's recorder, not GfxDeviceVK */
   static u64 last; static uint32_t n;
   if (armTicksToNs(armGetSystemTick() - last) < (u64)bp_early_submit * 1000000) return;
+  g_early = 1;
   ((void (*)(void *))ENGINE(0x128342c))(device);
+  g_early = 0;
   last = armGetSystemTick();
   if (!n++ || n % 5000 == 0) debugPrintf("[engine] early_submit: %u times\n", n);
 }
@@ -598,7 +613,12 @@ void patch_engine(void) {
   /* Baselib_Memory_SetPageStateEx(NoAccess): calls madvise(DONTNEED) immediately before mprotect(PROT_NONE). On Switch
    * madvise_fake zeroes the pages (1.7% of island UnityMain) right before mprotect unmaps and frees them. mov w0, #0. */
   patch_word(0x15d8cc4, 0x94130e7b, 0x52800000, "decommit madvise");
-  if (bp_early_submit > 0) end_render_pass_orig = (void (*)(void *))patch_function(0x11aa63c, 0xd10203ff, end_render_pass, "early submit");
+  if (bp_early_submit > 0) {
+    patch_call(0x1281598, 0x1237e04, submit_part, "early submit");
+    patch_word(0x12815a4, 0x91000508, 0xd503201f, "early submit");    /* add x8, x8, #1: submit_part does it */
+    patch_call(0x12815ac, 0x12386f4, free_finished, "early submit");
+    end_render_pass_orig = (void (*)(void *))patch_function(0x11aa63c, 0xd10203ff, end_render_pass, "early submit");
+  }
 #if MEMPROF
   void engine_mem_install(void (*)(uint32_t, void *)); engine_mem_install(patch_jump);
 #endif
