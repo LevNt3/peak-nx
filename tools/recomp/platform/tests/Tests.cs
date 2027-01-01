@@ -62,9 +62,9 @@ static class Tests
     }
 
     static string State() => string.Join(" ", Trial.Haze, haze.isActive, urp.gpuResidentDrawerEnableOcclusionCullingInCameras, QualitySettings.lodBias, urp.smallMeshScreenPercentage,
-        urp.shadowCascadeCount, urp.mainLightShadowmapResolution, rock.GetShaderPassEnabled(""), urpLit.GetShaderPassEnabled(""), leaf.GetShaderPassEnabled(""), deadLeaf.GetShaderPassEnabled(""), faded.fadeMode, faded.animateCrossFading, plain.fadeMode, plain.animateCrossFading, sea.enabled, FarMesh.Pixels);
+        urp.shadowCascadeCount, urp.mainLightShadowmapResolution, rock.GetShaderPassEnabled(""), urpLit.GetShaderPassEnabled(""), leaf.GetShaderPassEnabled(""), deadLeaf.GetShaderPassEnabled(""), faded.fadeMode, faded.animateCrossFading, plain.fadeMode, plain.animateCrossFading, sea.enabled, FarMesh.Pixels, EarlyPrepass.On);
 
-    static readonly string[] Words = { "haze=1", "still=1", "foliage=1", "occlusion=1", "lod=0.6", "small=1", "cascades=1", "shadow=1024", "fade=1", "fade=1+occlusion=1", "lowwater=0", "far_mesh=1" };
+    static readonly string[] Words = { "haze=1", "still=1", "foliage=1", "occlusion=1", "lod=0.6", "small=1", "cascades=1", "shadow=1024", "fade=1", "fade=1+occlusion=1", "lowwater=0", "far_mesh=1", "early_prepass=1" };
 
     static void HazeFollowsTheWeather()
     {
@@ -212,7 +212,8 @@ static class Tests
         public void Fly(float heading, float metres) { Check(held, "flies while held"); where = heading + " " + metres; }
         public System.Collections.IEnumerator Picture(string file)
         {
-            if (file != null) { Check(Time.captureDeltaTime > 0 && (AbTest.Now != "") == file.EndsWith("fade1"), "the clock steps, and the word is on when the file says so"); film.Add(file + " " + where); clock.Add(Time.time); }
+            if (file != null && file.StartsWith("still")) { Check(Time.timeScale == 0 && Time.frameCount % 64 == 0 && EarlyPrepass.On == file.EndsWith("early_prepass1"), "a still with the clock stopped"); film.Add(file + " " + where); clock.Add(Time.time); }
+            else if (file != null) { Check(Time.timeScale == 1 && Time.captureDeltaTime > 0 && (AbTest.Now != "") == file.EndsWith("fade1"), "the clock steps, and the word is on when the file says so"); film.Add(file + " " + where); clock.Add(Time.time); }
             yield break;
         }
         public void Begin() => StartCoroutine(Go());
@@ -247,8 +248,12 @@ static class Tests
         var parts = isle.film.GroupBy(p => p.Split(' ')[0]).ToDictionary(g => g.Key, g => g.Select(p => p.Substring(p.IndexOf(' '))).ToList());
         Check(string.Join(" ", parts.Keys) == "forward.0.plain forward.1.fade1 forward.2.plain beach.0.plain beach.1.fade1 beach.2.plain", string.Join(" ", parts.Keys));
         foreach (var f in IslandRoute.Flights) Check(parts[f.name + ".0.plain"].Count == f.frames && parts[f.name + ".0.plain"].SequenceEqual(parts[f.name + ".1.fade1"]) && parts[f.name + ".0.plain"].SequenceEqual(parts[f.name + ".2.plain"]), "the same way three times: " + f.name);
-        var clocks = new[] { 0f, 123.4f, 201.7f }.Select(t => { Route("fade=1"); Environment.SetEnvironmentVariable("BENCH", "pictures"); Time.time = t; Play(100000); return isle.clock; }).ToArray();
-        Check(clocks.All(c => c.Count == 570 && c.Zip(clocks[0], (a, b) => MathF.Abs(a - b)).Max() < 0.001f) && clocks[0][0] > 300 && clocks[0][0] < 303, "every start films at the same times: " + clocks[1][0]);
+        var clocks = new[] { 0f, 123.4f, 171.7f }.Select(t => { Route("fade=1"); Environment.SetEnvironmentVariable("BENCH", "pictures"); Time.time = t; Play(100000); return isle.clock; }).ToArray();
+        Check(clocks.All(c => c.Count == 570 && c.Zip(clocks[0], (a, b) => MathF.Abs(a - b)).Max() < 0.001f) && clocks[0][0] > 180 && clocks[0][0] < 183, "every start films at the same times: " + clocks[1][0]);
+        Route("early_prepass=1 fade=1"); Environment.SetEnvironmentVariable("BENCH", "pictures"); before = State(); Time.time = 0; Play(100000);
+        Check(isle.closed && State() == before && Time.timeScale == 1 && isle.film.Count == 15 + 570 && isle.film[1] == "still.0.1.early_prepass1 0 0" && isle.clock.Take(15).Distinct().Count() == 1 && isle.clock[15] > isle.clock[0] + 30, "stills, then films: " + isle.film.Count);
+        Route("early_prepass=1"); Environment.SetEnvironmentVariable("BENCH", "pictures"); before = State(); Time.time = 170; while (isle.film.Count < 4) Play(1); isle.button = true; Play(3);
+        Check(isle.closed && State() == before && Time.timeScale == 1, "stills cut short: the clock runs again");
         foreach (int at in new[] { 80, 300, 500 })
         {
             Route("fade=1"); Environment.SetEnvironmentVariable("BENCH", "pictures"); before = State(); Play(at); isle.button = true; Play(3);

@@ -37,6 +37,7 @@ namespace PeakNx
             CountDecals();
             Trial.Read();
             FarMesh.Read();
+            EarlyPrepass.Read();
             g.AddComponent<RenderTuning>();
             if (Environment.GetEnvironmentVariable("PEAKNX_FPS") != null) g.AddComponent<FpsCounter>();
             if (Environment.GetEnvironmentVariable("PEAKNX_AB") != null && !IslandRoute.On) g.AddComponent<AbTest>();

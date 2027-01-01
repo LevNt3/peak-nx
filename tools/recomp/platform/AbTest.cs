@@ -155,6 +155,7 @@ namespace PeakNx
                 case "cascades" when n >= 1 && n <= 4: return Set(() => urp.shadowCascadeCount, v => urp.shadowCascadeCount = v, (int)n);
                 case "shadow" when n >= 512 && n <= 2048: return Set(() => urp.mainLightShadowmapResolution, v => RenderTuning.ShadowMap(urp, v), (int)n);
                 case "far_mesh" when n > 0 && n <= 8: return Set(() => FarMesh.Pixels, v => { FarMesh.Pixels = v; FarMesh.Keep(); }, n);
+                case "early_prepass" when n == 1: return Set(() => EarlyPrepass.On, EarlyPrepass.Switch, true);
                 default: return null;
             }
         }

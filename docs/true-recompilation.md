@@ -64,9 +64,11 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
   Off by default, because the picture is not bit for bit the same.
 - `far_mesh = 1` — things far away are drawn with fewer triangles, moved by at most about that many pixels of a 720p picture (see "Simplified far
   meshes"). Off by default: not run on a Switch yet. 2 is visibly too much.
+- `early_prepass = 1` — the GPU gets the depth prepass before the lit pass has been recorded (see "Frame pacing"). Needs `early_submit`. The picture stays the same.
+  Off by default: not run on a Switch yet.
 - `early_submit = 0`, `spare_blocks = 0` — turn off two savings that are on by default and change nothing in the picture (see "Frame pacing").
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
-  `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=1`, `far_mesh=1`.
+  `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=1`, `far_mesh=1`, `early_prepass=1`.
   Words joined with `+` are switched on together: `fade=1+occlusion=1`. To compare the cross-fade: `ab = fade=1` (up to island10: `ab = fade=0`).
   A word whose name is also in `render_test`, or that is on already, is left out, with a line in the log.
 - `no_empty_fs = 1` — depth-only passes without a pixel program where it does nothing (see "Pixel programs that do nothing").
@@ -75,7 +77,8 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `bench = island` — the game measures the island by itself and closes, about 10 minutes (see "Island pass"). It saves nothing. Take
   the line out again to play.
 - `bench = pictures` with `ab = fade=1` — for looking instead of measuring: the camera flies the same way without the word, with it and
-  without it again (same spot and same time on the game's clock in every start, so films of two starts can be compared too), and the game keeps every frame in `files/pictures/` (JPEGs one after another, each after its length in 4 bytes). Saves nothing either.
+  without it again (same spot and same time on the game's clock in every start, so films of two starts can be compared too; `early_prepass=1` gets
+  still pictures with the clock stopped instead, which have to be the same), and the game keeps every frame in `files/pictures/` (JPEGs one after another, each after its length in 4 bytes). Saves nothing either.
 
 ## Changes to the game
 
@@ -360,6 +363,14 @@ frame was handed over, about 80 ms at the mountain. Three changes (31 Dec, one s
 - `early_submit = <ms>`: the loader hands over the recorded passes after a pass ends, at most once every so many ms. The GPU starts sooner, but then waits
   about 7 ms in the middle of a frame at the mountain with `lift_wind` on.
 - `spare_blocks`: Unity takes and gives back one block of 4.9 MB in every frame. Clearing and mapping it took 4.7 % of the main thread's time, now 0.15 % (`oc_spare.h`).
+- `early_prepass = 1` (1 Jan 2027, built and tested on a PC, not on a Switch): Unity joins prepass and lit pass into one render pass, and the loader can hand work over only
+  between two. An empty pass between them (`EarlyPrepass.cs`) keeps them apart, so the GPU can draw the depths while the lit pass is still being recorded. Estimated
+  1.5 to 4 ms with `lift_wind`. Checked in Unity's own Linux player with Level_144, the port's graphics settings and the engine's own `GfxDeviceVK::Flush` after every render pass:
+  five render passes become six; pictures at four places are the same to the last bit, with it, without it and without any early submit. A stress run under the Vulkan
+  validation layer (submit at every chance, the option switched every five frames, sizes and shadow map changed, 400 objects destroyed, the level unloaded and loaded again, three
+  rounds) found nothing used after it was freed or reset and lost no device. Unity's own synchronisation reports are there without it too; between prepass and lit pass
+  it has no barrier at all when they are joined, and one when they are apart. The engine gives every submit its own fence and frees memory by it.
+  One more submit a frame, about 6, is far from the driver's limit of 256 under way. The driver reports a lost device only after a fault of the GPU or 10 s of waiting.
 - At the mountain the GPU now limits the frame, at the sea the main thread. Left there: about 2.2 ms a frame waiting for a lock of the sound system
   (`FMOD::SystemI::flushDSPConnectionRequests`). The benchmark's airport windows were not slower, but they are not a fixed measurement.
 
@@ -405,7 +416,7 @@ Vertices never change, and meshes used by a collider are left alone. Only meshes
   draws 20 % fewer triangles over all passes and 0.01 to 0.08 % of the pixels change by more than a tenth; no holes seen between rocks. What can be found: very distant ropes, thinner than
   a pixel, show as a dotted line. With 2 pixels (29 % fewer) they become clear brown streaks. A walk of 25 m in steps of 25 cm,
   with all lists switching at once: as many blocks of the picture change suddenly as without (14,892 and 14,895 of 349,200).
-- `check_install.py --start far-speed0`, `far-speed1`, `far-look0`, `far-look1` make the settings for one comparison: measured and filmed, without and with `lift_wind`.
+- `check_install.py --start speed0`, `speed1`, `film0`, `film1` make the settings for one comparison with `early_prepass`: measured and filmed, without and with `lift_wind`.
 
 **Zcull** already works in the prepass and not in the lit pass, which loads its depth. `keep_zcull = 1` forces it on there from the loader: at most 1 ms, inside the noise.
 

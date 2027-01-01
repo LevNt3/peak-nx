@@ -25,7 +25,7 @@ namespace PeakNx
 
     public static class IslandRoute
     {
-        public const int Level = 144, Rounds = 4;   // the level of all console measurements in December 2026
+        public const int Level = 144, Rounds = 3;   // the level of all console measurements in December 2026
         // The islands run from the beach at -z to the peak at +z.
         static readonly (string name, float yaw, float pitch)[] Views = { ("mountain", 0, 15), ("away", 180, 0) };
         // Towards the mountain, and along the beach with the mountain ahead.
@@ -52,12 +52,17 @@ namespace PeakNx
             for (int round = 0; round < Rounds; round++)
                 foreach (var v in Views)
                 {
-                    island.Release();
-                    for (int i = 0; i < 60; i++) { island.Face(v.yaw, v.pitch); yield return null; }
-                    island.Hold(v.yaw, v.pitch);
+                    yield return Look(island, v);
                     yield return AbTest.Round(words, v.name);
                 }
             Stop(island, "done");
+        }
+
+        static IEnumerator Look(IIsland island, (string name, float yaw, float pitch) v)
+        {
+            island.Release();
+            for (int i = 0; i < 60; i++) { island.Face(v.yaw, v.pitch); yield return null; }
+            island.Hold(v.yaw, v.pitch);
         }
 
         // The game's clock advances by the same step for every picture, however long it takes to keep one. So a cross-fade of half a
@@ -67,11 +72,18 @@ namespace PeakNx
             var view = Views[0];
             float slot = 0;
             foreach (var word in words)
+            {
+                if (word == "early_prepass=1")
+                {
+                    yield return Look(island, view);
+                    slot = Slot(slot);
+                    yield return Stills(island, word, slot);
+                    Time.timeScale = 1;
+                    continue;
+                }
                 foreach (var f in Flights)
                 {
-                    island.Release();
-                    for (int i = 0; i < 60; i++) { island.Face(view.yaw, view.pitch); yield return null; }
-                    island.Hold(view.yaw, view.pitch);
+                    yield return Look(island, view);
                     for (int part = 0; part < 3; part++)
                     {
                         if (part == 1 && !AbTest.Switch(word)) { Debug.Log("[peak-nx] pictures: \"" + word + "\" changes nothing"); break; }
@@ -93,10 +105,11 @@ namespace PeakNx
                         Debug.Log("[peak-nx] pictures: " + file);
                     }
                 }
+            }
         }
 
-        // Lets the game's clock run up to the next flight's time: 300 s after the start of the game for the first, then every 30 s.
-        // shortcut: if a start needs more than 300 s to the beach the first is at 600; the log says which it was.
+        // Lets the game's clock run up to the next flight's time: 180 s after the start of the game for the first, then every 30 s.
+        // shortcut: if a start needs more than 180 s to the beach the first is at 360; the log says which it was.
         static IEnumerator Clock(float slot)
         {
             while (slot - Time.time > 0.0001f)
@@ -106,7 +119,33 @@ namespace PeakNx
             }
             Debug.Log("[peak-nx] pictures: the clock is at " + Time.time);
         }
-        static float Slot(float last) => last == 0 ? 300 * Mathf.Ceil(Time.time / 300) : last + 30 * Mathf.Max(1, Mathf.Ceil((Time.time - last) / 30));
+        static float Slot(float last) => last == 0 ? 180 * Mathf.Ceil(Time.time / 180) : last + 30 * Mathf.Max(1, Mathf.Ceil((Time.time - last) / 30));
+
+        // For a word that should change nothing at all: the clock stands still at three places, and each is kept without the word, with it, without,
+        // with and without. The upscaler shifts the picture by a pattern of frames, so all are taken at the same point of it, when it has settled.
+        // far_mesh needs the clock (the engine fades between lists) and is filmed.
+        const int Still = 64;
+        static IEnumerator Stills(IIsland island, string word, float slot)
+        {
+            yield return Clock(slot);
+            Time.captureDeltaTime = 0;
+            Time.timeScale = 0;
+            var f = Flights[0];
+            for (int place = 0; place < 3; place++)
+            {
+                island.Fly(f.heading, place * f.frames * Speed / Rate / 3);
+                for (int part = 0; part < 5; part++)
+                {
+                    if (part % 2 == 1 && !AbTest.Switch(word)) { Debug.Log("[peak-nx] pictures: \"" + word + "\" changes nothing"); yield break; }
+                    for (int i = 0; i < Still || Time.frameCount % Still != 0; i++) yield return null;
+                    yield return island.Picture("still." + place + "." + part + "." + (part % 2 == 1 ? word.Replace("=", "") : "plain"));
+                    AbTest.Restore();
+                }
+            }
+            yield return island.Picture(null);
+            Time.timeScale = 1;
+            Debug.Log("[peak-nx] pictures: stills");
+        }
 
         // Call every frame. True: it has to end now, and everything has been put back; stop the coroutine and close the game.
         public static bool Ended(IIsland island, bool button)
@@ -121,6 +160,7 @@ namespace PeakNx
         {
             running = false;
             Time.captureDeltaTime = 0;
+            Time.timeScale = 1;
             AbTest.Restore();
             island.Release();
             Debug.Log("[peak-nx] route: " + why);
