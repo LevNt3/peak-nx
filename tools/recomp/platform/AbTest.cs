@@ -22,6 +22,15 @@ namespace PeakNx
         internal static string Now = "", View = "";     // View: IslandRoute.cs
         [DllImport("peaknx")] static extern void peaknx_mark(string what);
 
+        // Clocks, through sys-clk (the loader's clocks.c): 1 if it took the wish, and whether they are as asked by now.
+        [DllImport("peaknx")] static extern int peaknx_clock(int which, int mhz);
+        [DllImport("peaknx")] static extern int peaknx_clocks_ready();
+        [DllImport("peaknx")] static extern void peaknx_clocks_off();
+        static readonly string[] Clocks = { "cpu", "gpu", "mem" };
+        static bool clocks;             // one was asked for in this run
+
+        internal static void ClocksOff() { Restore(); if (clocks) peaknx_clocks_off(); clocks = false; }
+
         static bool OnIsland => SceneManager.GetActiveScene().name.Contains("Level_") && Camera.main != null;
 
         static Action undo;             // puts back what the current part has switched
@@ -82,7 +91,17 @@ namespace PeakNx
             }
         }
 
-        static IEnumerator Part(string word, List<string> words)
+        // One word for a long time, measured all along, with a part without it before and after. For heat.
+        internal static IEnumerator Hold(List<string> words, string view, float seconds)
+        {
+            View = view;
+            yield return Part(null, null);
+            yield return Part(words[0], words, seconds);
+            yield return Part(null, null);
+            View = "";
+        }
+
+        static IEnumerator Part(string word, List<string> words, float hold = 0)
         {
             if (!OnIsland) yield break;
             var scene = SceneManager.GetActiveScene();
@@ -100,25 +119,30 @@ namespace PeakNx
             try
             {
                 Now = word ?? "base";
+                if (clocks) while (peaknx_clocks_ready() == 0) yield return null;       // if they never are, the loader ends the game
                 for (int i = 0; i < Settle; i++)
                 {
                     yield return null;
                     if (!OnIsland || SceneManager.GetActiveScene() != scene) yield break;
                 }
-                var cam = Camera.main;
-                Vector3 at = cam.transform.position; Quaternion facing = cam.transform.rotation;
-                float away = 0, turned = 0, start = Time.realtimeSinceStartup;
-                peaknx_mark("");
-                for (int n = 0; n < Measure; n++)
+                float end = Time.realtimeSinceStartup + hold;
+                do
                 {
-                    yield return null;
-                    if (cam == null || !OnIsland || SceneManager.GetActiveScene() != scene) yield break;
-                    away = Mathf.Max(away, Vector3.Distance(at, cam.transform.position));
-                    turned = Mathf.Max(turned, Quaternion.Angle(facing, cam.transform.rotation));
-                }
-                var angles = facing.eulerAngles;
-                peaknx_mark(FormattableString.Invariant(
-                    $"ab {Now}: {(Time.realtimeSinceStartup - start) / Measure * 1000:F2} ms a frame, moved {away:F2} m {turned:F1} deg, at {at.x:F1} {at.y:F1} {at.z:F1} facing {angles.y:F0} {angles.x:F0}") + (View == "" ? "" : ", view " + View));
+                    var cam = Camera.main;
+                    Vector3 at = cam.transform.position; Quaternion facing = cam.transform.rotation;
+                    float away = 0, turned = 0, start = Time.realtimeSinceStartup;
+                    peaknx_mark("");
+                    for (int n = 0; n < Measure; n++)
+                    {
+                        yield return null;
+                        if (cam == null || !OnIsland || SceneManager.GetActiveScene() != scene) yield break;
+                        away = Mathf.Max(away, Vector3.Distance(at, cam.transform.position));
+                        turned = Mathf.Max(turned, Quaternion.Angle(facing, cam.transform.rotation));
+                    }
+                    var angles = facing.eulerAngles;
+                    peaknx_mark(FormattableString.Invariant(
+                        $"ab {Now}: {(Time.realtimeSinceStartup - start) / Measure * 1000:F2} ms a frame, moved {away:F2} m {turned:F1} deg, at {at.x:F1} {at.y:F1} {at.z:F1} facing {angles.y:F0} {angles.x:F0}") + (View == "" ? "" : ", view " + View));
+                } while (Time.realtimeSinceStartup < end);
             }
             finally { Restore(); }
         }
@@ -162,6 +186,11 @@ namespace PeakNx
                 case "cascades" when n >= 1 && n <= 4: return Set(() => urp.shadowCascadeCount, v => urp.shadowCascadeCount = v, (int)n);
                 case "shadow" when n >= 512 && n <= 2048: return Set(() => urp.mainLightShadowmapResolution, v => RenderTuning.ShadowMap(urp, v), (int)n);
                 case "far_mesh" when n > 0 && n <= 8: return Set(() => FarMesh.Pixels, v => { FarMesh.Pixels = v; FarMesh.Keep(); }, n);
+                case "cpu": case "gpu": case "mem":
+                    int which = Array.IndexOf(Clocks, kv[0]);
+                    if (peaknx_clock(which, (int)n) == 0) return null;
+                    clocks = true;
+                    return () => peaknx_clock(which, 0);
                 case "early_prepass" when n == 1: return Set(() => EarlyPrepass.On, EarlyPrepass.Switch, true);
                 default: return null;
             }

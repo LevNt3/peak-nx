@@ -51,6 +51,14 @@ namespace PeakNx
             running = true;
             var words = AbTest.Words();
             if (Pictures) { yield return Film(island, words); Stop(island, "done"); yield break; }
+            // hold = <seconds>: the first word for so long at the mountain, instead of the rounds.
+            if (float.TryParse(Environment.GetEnvironmentVariable("PEAKNX_HOLD"), out float hold) && words.Count > 0)
+            {
+                yield return Look(island, Views[0]);
+                yield return AbTest.Hold(words, Views[0].name, hold);
+                Stop(island, "done");
+                yield break;
+            }
             // Both losses came after a long part at the sea, so every fourth one is long.
             for (int turn = 1; Turning && turn <= Turns; turn++)
             {
@@ -171,7 +179,7 @@ namespace PeakNx
             running = false;
             Time.captureDeltaTime = 0;
             Time.timeScale = 1;
-            AbTest.Restore();
+            AbTest.ClocksOff();
             island.Release();
             Debug.Log("[peak-nx] route: " + why);
         }

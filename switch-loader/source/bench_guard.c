@@ -4,6 +4,7 @@
 #include <switch.h>
 
 #include "bench_guard.h"
+#include "clocks.h"
 #include "diag.h"
 #include "util.h"
 
@@ -27,7 +28,7 @@ static void guard(void *arg) {
   for (;;) {
     svcSleepThread(1000000000ll);
     const uint64_t frame = diag_last_frame(), now = armGetSystemTick();
-    if ((why = guard_verdict((now - start) / hz, frame ? (now - frame) / hz : 0, frame != 0, bp_bench_limit))) break;
+    if ((why = guard_verdict((now - start) / hz, frame ? (now - frame) / hz : 0, frame != 0, bp_bench_limit)) || (why = clocks_why())) break;
   }
   spawn(&g_quitter, quitter, (void *)why);
   svcSleepThread(10000000000ll);

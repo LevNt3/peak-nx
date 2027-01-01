@@ -13,6 +13,8 @@ static class Tests
     [DllImport("peaknx")] static extern IntPtr last_mark();
     [DllImport("peaknx")] static extern IntPtr all_marks();
     [DllImport("peaknx")] static extern void forget_marks();
+    [DllImport("peaknx")] static extern IntPtr clocks_asked();
+    static string Asked => Marshal.PtrToStringUTF8(clocks_asked());
     static string Mark => Marshal.PtrToStringUTF8(last_mark());
 
     static UniversalRenderPipelineAsset urp;
@@ -271,6 +273,22 @@ static class Tests
         Environment.SetEnvironmentVariable("BENCH", null);
     }
 
+    static void Clocks()
+    {
+        int had = Asked.Length;
+        Route("cpu=1785+gpu=768 gpu=844 gpu=614"); Play(100000);
+        string one = "0:1785 1:768 1:0 0:0 1:614 1:0 ", asked = Asked.Substring(had);      // 844 is refused by the loader
+        Check(asked == string.Concat(Enumerable.Repeat(one, 2 * IslandRoute.Rounds)) + "off ", "asked and put back, in order: " + asked);
+        Check(LastLog.EndsWith("route: done") && Debug.Lines.Count(l => l.Contains("left out \"gpu=844\"")) == 1, "a clock above the limit is left out");
+        Environment.SetEnvironmentVariable("PEAKNX_HOLD", "60"); had = Asked.Length;
+        Route("cpu=1785+gpu=768"); int n = Play(100000); asked = Asked.Substring(had);
+        Check(asked == "0:1785 1:768 1:0 0:0 off " && Marks[0].StartsWith("ab base:") && Marks.Last().StartsWith("ab base:") && Marks.Length > 8 && Marks.Skip(1).SkipLast(1).All(m => m.StartsWith("ab cpu=1785+gpu=768:") && m.EndsWith("mountain")), $"held in one piece: {Marks.Length} {asked}");
+        had = Asked.Length; Route("gpu=768"); Play(400); isle.button = true; Play(3);
+        Check(isle.closed && Asked.Substring(had).EndsWith("1:0 off "), "a button: the clocks go back first: " + Asked.Substring(had));
+        Environment.SetEnvironmentVariable("PEAKNX_HOLD", null); had = Asked.Length; Route("lod=0.6"); Play(100000);
+        Check(Asked.Length == had, "no clocks without the words");
+    }
+
     static void RouteWithoutWords()
     {
         foreach (var words in new[] { null, "nonsense=1" })
@@ -305,7 +323,7 @@ static class Tests
 
     static int Main()
     {
-        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, LowWater, Together, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, TurnAfterTurn, Pictures, RouteCutShort, RouteThatNeverStarts })
+        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, LowWater, Together, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, Clocks, RouteWithoutWords, TurnAfterTurn, Pictures, RouteCutShort, RouteThatNeverStarts })
         {
             Console.WriteLine(test.Method.Name);
             try { test(); } catch (Exception e) { failed++; Console.WriteLine("  FAILED: " + e); }

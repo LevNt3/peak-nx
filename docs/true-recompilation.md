@@ -69,6 +69,10 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `early_submit = 0`, `spare_blocks = 0` — turn off two savings that are on by default and change nothing in the picture (see "Frame pacing").
 - `late_free = 4` — memory leaves the GPU's address space that many pictures later instead of at once (0 to 8, at most 64 MB kept). Off by default: an attempt at the lost GPU
   (see "The lost GPU"), not run on a Switch yet.
+- `cpu=`, `gpu=`, `mem=` in `ab`, only together with `bench = island` — tries higher clocks (MHz) through an installed sys-clk (`clocks.h`, not run on a Switch yet). At most
+  CPU 1785, GPU 768 and memory 1600, speeds that Nintendo uses itself; anything above is refused, and sys-clk's own limits stay. The entry in sys-clk's `config.ini` is for the title that PEAK
+  runs under and is taken out again at the end. That title is the game started to open the homebrew menu, so an entry that stays would speed up that game as well. It ends by itself at 80 °C, or when
+  the clocks are not as asked for 12 s, and logs real clocks, temperature, fan and battery. `hold = <seconds>`: the first word for so long at the mountain.
 - `bench = turns` — the game plays by itself and turns 60 times from the sea to the mountain, where the GPU was lost twice; nothing is saved.
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
   `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=1`, `far_mesh=1`, `early_prepass=1`.

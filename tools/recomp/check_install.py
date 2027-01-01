@@ -44,8 +44,11 @@ TEST = {1: {"fps": "1", "gpu_profile": "1", "ab": "haze=1 still=1 occlusion=1"},
         # From the sea to the mountain 60 times, where the GPU was lost twice: as installed, then with one thing changed each (gpu_fault.c).
         **{"turns" + n: {"fps": "1", "gpu_profile": "1", "profile": "100", "bench": "turns", **one} for n, one in (
             ("", {}), ("-late", {"late_free": "4"}), ("-early0", {"early_submit": "0"}), ("-spare0", {"spare_blocks": "0"}), ("-prof0", {"gpu_profile": "0"}))},
+        # Higher clocks through sys-clk, only for this title and only while it runs (clocks.h): each alone and together, then both for 11 minutes.
+        **{n: {"fps": "1", "gpu_profile": "1", "bench": "island", "lift_wind": "1", "early_prepass": "1", **one} for n, one in (
+            ("clocks", {"bench_limit": "840", "ab": "cpu=1785 gpu=768 cpu=1785+gpu=768 cpu=1785+gpu=614"}), ("heat", {"bench_limit": "1020", "ab": "cpu=1785+gpu=768", "hold": "660"}))},
         "shaders": {"fps": "1", "gpu_profile": "3", "no_empty_fs": "1", "bench": "island"}}      # the same way without ab, but counts by shader (gpu_prof.c)
-DEFAULTS = "ab profile render_test shader_swap bench bench_limit skip_draws early_z trim_shaders no_empty_fs lift_wind far_mesh early_prepass early_submit spare_blocks late_free keep_zcull fps gpu_profile".split()    # absent: as shipped
+DEFAULTS = "ab profile render_test shader_swap bench bench_limit hold skip_draws early_z trim_shaders no_empty_fs lift_wind far_mesh early_prepass early_submit spare_blocks late_free keep_zcull fps gpu_profile".split()    # absent: as shipped
 ROUTE = b"bench = island: the game plays by itself"       # in the loaders that know it (bp_config.c)
 GUARD = b"[guard] the benchmark is ended: "                # in the loaders that close PEAK when that benchmark hangs (bench_guard.c)
 _sums = {}
@@ -295,6 +298,7 @@ def main():
         if "early_prepass" in TEST[a.start].get("ab", "") and b"PEAKNX_EARLY_PREPASS" not in nro: stop("config.txt", ["this loader does not know early_prepass"])
         if bench == "island" and ROUTE not in nro: stop("config.txt", ["this loader does not know bench = island: PEAK would run the old benchmark, and save"])
         if bench == "pictures" and b"[config] bench = pictures" not in nro: stop("config.txt", ["this loader does not know bench = pictures: PEAK would be played, and save"])
+        if "cpu=" in TEST[a.start].get("ab", "") and b"[clocks] through sys-clk" not in nro: stop("config.txt", ["this loader cannot set clocks"])
         if bench == "turns" and b"[config] bench = turns" not in nro: stop("config.txt", ["this loader does not know bench = turns: PEAK would be played, and save"])
         text = config_for(a.config.read_text(), a.start); bad = check_config(text, a.start)
         if bad: stop("config.txt", bad)
