@@ -181,8 +181,9 @@ static void pc_maybe_save(void);
 static VkResult VKAPI_CALL b_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pi) {
   PFN_vkQueuePresentKHR real = (PFN_vkQueuePresentKHR)vkGetDeviceProcAddr(V.dev, "vkQueuePresentKHR");
   pc_maybe_save();
-  void gpu_frame(void), gpu_note(int, uint64_t, int);
+  void gpu_frame(void), gpu_note(int, uint64_t, int), gpu_fault_picture(void);
   gpu_frame();
+  gpu_fault_picture();
   const u64 t0 = armGetSystemTick();
   const VkResult r = real ? real(queue, pi) : VK_ERROR_EXTENSION_NOT_PRESENT;
   gpu_note(3, t0, r);

@@ -4,6 +4,7 @@
 // bench = pictures, with ab = <words>: instead of measuring, the camera flies the same way without, with and again without each word,
 // and the game keeps every frame. The third flight shows what differs anyway (waves, wind). Every flight begins at a round time of the
 // game's clock, so the same flight of another start, with other settings in config.txt, has the same waves and wind.
+// bench = turns: from the sea to the mountain and back, Turns times. The GPU was lost at this turn twice (gpu_fault.c).
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -25,7 +26,7 @@ namespace PeakNx
 
     public static class IslandRoute
     {
-        public const int Level = 144, Rounds = 3;   // the level of all console measurements in December 2026
+        public const int Level = 144, Rounds = 3, Turns = 60;   // the level of all console measurements in December 2026
         // The islands run from the beach at -z to the peak at +z.
         static readonly (string name, float yaw, float pitch)[] Views = { ("mountain", 0, 15), ("away", 180, 0) };
         // Towards the mountain, and along the beach with the mountain ahead.
@@ -34,7 +35,8 @@ namespace PeakNx
         const float Speed = 6;                      // metres a second, a running player
         static string Bench => Environment.GetEnvironmentVariable("BENCH");
         public static bool Pictures => Bench == "pictures";
-        public static bool On => Bench == "island" || Pictures;
+        public static bool Turning => Bench == "turns";
+        public static bool On => Bench == "island" || Pictures || Turning;
         static bool running;
 
         // Ends with a line "route: done" or why not. The caller closes the game.
@@ -49,7 +51,15 @@ namespace PeakNx
             running = true;
             var words = AbTest.Words();
             if (Pictures) { yield return Film(island, words); Stop(island, "done"); yield break; }
-            for (int round = 0; round < Rounds; round++)
+            // Both losses came after a long part at the sea, so every fourth one is long.
+            for (int turn = 1; Turning && turn <= Turns; turn++)
+            {
+                yield return Look(island, Views[1]);
+                yield return AbTest.Stay(turn % 4 == 0 ? 500 : 60, "turn " + turn);
+                yield return Look(island, Views[0]);
+                for (int i = 0; i < 10; i++) yield return null;
+            }
+            for (int round = 0; !Turning && round < Rounds; round++)
                 foreach (var v in Views)
                 {
                     yield return Look(island, v);

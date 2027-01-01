@@ -55,6 +55,7 @@ void bp_config_load(void) {
     else if (!strcmp(key, "bench")) {                                                        /* test builds: PlayTest.cs */
       if (!strcmp(val, "island")) { setenv("BENCH", "island", 1); bp_no_saves = 1; }        /* IslandRoute.cs */
       else if (!strcmp(val, "pictures")) { setenv("BENCH", "pictures", 1); bp_no_saves = 1; debugPrintf("[config] bench = pictures\n"); }
+      else if (!strcmp(val, "turns")) { setenv("BENCH", "turns", 1); bp_no_saves = 1; debugPrintf("[config] bench = turns\n"); }
       else if (atoi(val)) setenv("BENCH", "1", 1);
     }
     else if (!strcmp(key, "bench_limit")) { const int s = atoi(val); if (s >= 30 && s < bp_bench_limit) bp_bench_limit = s; }
@@ -73,6 +74,7 @@ void bp_config_load(void) {
     else if (!strcmp(key, "lift_wind")) { extern int bp_lift_wind; bp_lift_wind = atoi(val); }
     else if (!strcmp(key, "spare_blocks")) { extern int bp_spare_blocks; bp_spare_blocks = atoi(val); }     /* oc_spare.h */
     else if (!strcmp(key, "early_submit")) { extern int bp_early_submit; bp_early_submit = atoi(val); }     /* engine_patch.c */
+    else if (!strcmp(key, "late_free")) { extern int bp_late_free; const int n = atoi(val); bp_late_free = n < 0 ? 0 : n > 8 ? 8 : n; }       /* gpu_fault.c */
     else if (!strcmp(key, "keep_zcull")) { extern int bp_keep_zcull; bp_keep_zcull = atoi(val); }
     else debugPrintf("[config] unknown setting \"%s\"\n", key);
   }

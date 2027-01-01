@@ -102,6 +102,9 @@ class Config(unittest.TestCase):
         self.assertFalse({"bench", "ab", "gpu_profile"} & set(look), "a person plays and the game saves")
         far = [c.settings(c.config_for(self.OLD, n)) for n in ("speed0", "speed1", "film0", "film1")]
         self.assertEqual([(s["bench"], len(s["ab"].split()), s.get("lift_wind"), s["bench_limit"]) for s in far], [("island", 3, None, "840"), ("island", 3, "1", "840"), ("pictures", 2, None, "840"), ("pictures", 1, "1", "840")])
+        plain = c.settings(c.config_for(self.OLD, "turns")); self.assertEqual((plain["bench"], plain["profile"]), ("turns", "100"))
+        self.assertFalse({"late_free", "early_submit", "spare_blocks", "ab"} & set(plain), "the first one is as installed")
+        for n in ("late", "early0", "spare0", "prof0"): self.assertEqual(len(set(c.settings(c.config_for(self.OLD, "turns-" + n)).items()) - set(plain.items())), 1, n)
         self.assertNotIn("bench_limit", c.settings(c.config_for(route + "bench_limit = 60\n", 1)))
 
     def test_the_old_one_is_refused(self):

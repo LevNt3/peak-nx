@@ -264,6 +264,23 @@ void gpu_frame(void) {                     /* render thread, at present */
   probe_frame();
   g_now++;
 }
+/* gpu_fault.c, when the GPU is lost: how far it got. Called inside the driver, which still answers questions about queries then. */
+void gpu_under_way(void) {
+  if (!g_dev) return;
+  for (uint32_t back = FRAMES - 1; back != UINT32_MAX; back--) {
+    Frame *f = &g_f[(g_now + FRAMES - back) % FRAMES];
+    uint32_t n = f->n, done = 0, waiting = 0; if (n > PASSES) n = PASSES;
+    for (uint32_t i = 0; f->pool && i < n; i++) {
+      uint64_t q[4] = { 0 };
+      vkGetQueryPoolResults(g_dev, f->pool, 2 * i, 2, sizeof q, q, 16, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+      if (q[1] && q[3]) { done++; continue; }
+      if (!q[1]) { waiting++; continue; }
+      const Kind *k = &f->p[i].k;
+      debugPrintf("[fault] under way: picture -%u, pass %u of %u: %u x %u color %u x%u depth %u subpass %u, %u draws%s\n", back, i, n, k->w, k->h, k->color, k->ncolor, k->depth, k->sub, f->p[i].ended ? f->p[i].draws : 0, f->p[i].ended ? "" : " (not recorded to its end)");
+    }
+    debugPrintf("[fault] picture -%u: %u passes finished, %u not begun\n", back, done, waiting);
+  }
+}
 static int g_marks;
 static void report(void) {                    /* main thread, every 300 frames; the odd torn number does not matter */
   char b[400]; int at = 0;

@@ -61,6 +61,13 @@ namespace PeakNx
             View = "";
         }
 
+        internal static IEnumerator Stay(int frames, string what)
+        {
+            peaknx_mark("");
+            for (int i = 0; i < frames; i++) yield return null;
+            peaknx_mark(what);
+        }
+
         static IEnumerator Run()
         {
             var words = Words();

@@ -262,6 +262,15 @@ static class Tests
         Environment.SetEnvironmentVariable("BENCH", null);
     }
 
+    static void TurnAfterTurn()
+    {
+        Environment.SetEnvironmentVariable("BENCH", "turns"); Route(null); string before = State(); int n = Play(100000);
+        Check(isle.closed && !isle.held && State() == before && IslandRoute.On && LastLog.EndsWith("route: done"), "saves nothing, ends and leaves nothing behind: " + LastLog);
+        Check(Marks.SequenceEqual(Enumerable.Range(1, IslandRoute.Turns).Select(t => "turn " + t)), "every turn is in the log: " + Marks.Length);
+        Console.WriteLine($"  {n} frames for {IslandRoute.Turns} turns");
+        Environment.SetEnvironmentVariable("BENCH", null);
+    }
+
     static void RouteWithoutWords()
     {
         foreach (var words in new[] { null, "nonsense=1" })
@@ -296,7 +305,7 @@ static class Tests
 
     static int Main()
     {
-        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, LowWater, Together, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, Pictures, RouteCutShort, RouteThatNeverStarts })
+        foreach (var test in new Action[] { HazeFollowsTheWeather, HazeAcrossScenesAndPipelines, HazeWithoutAWatcher, CrossFade, LowWater, Together, EveryWordSwitchesAndReturns, EveryWordReturnsWhenCutShort, ValuesThatWereNotTheUsual, TogetherWithRenderTest, MaterialsThatComeAndGo, RouteFromStartToEnd, RouteWithoutWords, TurnAfterTurn, Pictures, RouteCutShort, RouteThatNeverStarts })
         {
             Console.WriteLine(test.Method.Name);
             try { test(); } catch (Exception e) { failed++; Console.WriteLine("  FAILED: " + e); }

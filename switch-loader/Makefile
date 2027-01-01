@@ -32,6 +32,8 @@ LDFLAGS  = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $
            -Wl,--wrap,malloc -Wl,--wrap,calloc -Wl,--wrap,realloc -Wl,--wrap,memalign -Wl,--wrap,free \
            -Wl,--wrap,_malloc_r -Wl,--wrap,_memalign_r -Wl,--wrap,_realloc_r -Wl,--wrap,_free_r \
            -Wl,--wrap,nvMapCreate -Wl,--wrap,nvMapClose -Wl,--wrap,__malloc_lock -Wl,--wrap,__malloc_unlock \
+           -Wl,--wrap,nouveau_horizon_log -Wl,--wrap,nouveau_horizon_channel_submit \
+           -Wl,--wrap,nouveau_horizon_va_create -Wl,--wrap,nouveau_horizon_va_put \
            -Wl,--wrap,os_get_available_system_memory -Wl,--allow-multiple-definition -Wl,--no-relax
 # the SDK archive's index leaves out its Rust members: an indexed copy is linked
 LIBS    := -lSDL2 -lopus -Wl,--start-group nvk/libvulkan.a $(NVK_SDK)/lib/libmesa_util.a $(NVK_SDK)/lib/libmesa_util_c11.a \

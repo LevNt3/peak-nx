@@ -67,6 +67,9 @@ Logs are `debug.log`, `wd.log` and `crash.log` in `switch/peak-nx/`.
 - `early_prepass = 1` — the GPU gets the depth prepass before the lit pass has been recorded (see "Frame pacing"). Needs `early_submit`. The picture stays the same.
   Off by default: not run on a Switch yet.
 - `early_submit = 0`, `spare_blocks = 0` — turn off two savings that are on by default and change nothing in the picture (see "Frame pacing").
+- `late_free = 4` — memory leaves the GPU's address space that many pictures later instead of at once (0 to 8, at most 64 MB kept). Off by default: an attempt at the lost GPU
+  (see "The lost GPU"), not run on a Switch yet.
+- `bench = turns` — the game plays by itself and turns 60 times from the sea to the mountain, where the GPU was lost twice; nothing is saved.
 - `ab = <words>` — while playing on an island, switches each word on and off in turn and measures it (see "Island pass"):
   `haze=1`, `still=1` (still objects draw the motion pass again), `foliage=1`, `occlusion=1`, `lod=`, `small=`, `cascades=`, `shadow=`, `fade=1`, `far_mesh=1`, `early_prepass=1`.
   Words joined with `+` are switched on together: `fade=1+occlusion=1`. To compare the cross-fade: `ab = fade=1` (up to island10: `ab = fade=0`).
@@ -408,6 +411,19 @@ With `lift_wind` on, `shadow=1024` makes the shadow map faster (7.1 to 4.3 ms) b
 - **The GPU was lost again** (`submit returned -4`) in start 5, with no option on, after 400 s. Both losses, this one and the one below, came right after the last part at the sea, when the camera
   turns to the mountain and the work jumps from about 470 to 1,800 draws. Common to both builds: `early_submit` and `spare_blocks`, which are on by default since 31 December, and `gpu_profile = 1`. The same
   turn went well in all other runs. Which of them is to blame, if any, is not known. It does not speak against `early_prepass` by itself, which was off at that moment, but had been used in that start.
+
+**The lost GPU** (1 January 2027; not solved, next run prepared).
+
+- Counted in the logs: with `early_submit` the turn from the sea to the mountain went well 14 times and lost the GPU twice. Without it and `spare_blocks`, in older builds, it went well 27 times out of 27.
+  If the two options had nothing to do with it, such a split would still happen in about 1 of 8 cases: a hint, no proof. `gpu_profile` was on in all of them, and it is on by default.
+- Known: nothing unusual in the numbers before either loss; the first sign is the submit that fails, right after the last part at the sea. The crash in Unity's swap chain follows from it.
+- Not known: what kind of fault it was. The driver knows, but a release build of it drops its error lines. `gpu_fault.c` now takes them (always on, silent otherwise): kind of fault and its words, the last
+  300 mappings, releases and submits with their addresses, and the passes that the GPU had begun and not finished.
+- Read and found in order: how the engine counts submits and gives objects back with the extra submit of `early_submit`, the driver's command memory, queue length and fences, `spare_blocks` (memory of the
+  processor only), the GPU timer's queries. Reading is not proof.
+- Best guess: memory is released while the GPU still reads it. On Linux the kernel waits with that by itself, on Horizon the address is gone at once, and the turn is where most changes. `late_free` tests it.
+- The run: `bench = turns` as installed, then with `late_free = 4`, `early_submit = 0`, `spare_blocks = 0` and `gpu_profile = 0`, one each (`check_install.py --start turns`, `turns-late`, ...).
+- At 2 losses in 16 turns, 23 turns without one speak for a fix with 95 % and 35 with 99 %. The true rate may be much lower: 60 rule out 5 % and more, and 150 to 190 are needed before it counts as solved.
 
 The earlier run ended early with a lost GPU device (`submit returned -4`), then a crash in Unity's swap chain. It used two experiments that were
 taken out of the code again: switching `lift_wind` during a run, and letting FMOD mix right after the game's sound update. The cause is not proven.

@@ -81,6 +81,9 @@ int main(int argc, char **argv) {
     }
     p_Begin(NULL, &m, 0); p_Draw(NULL, 3000000, 1, 0, 0);                                                           /* never ended: must not show up */
     gpu_mark("made up");
+    times[slot(g_f[g_now % FRAMES].pool)][1] = 0; gpu_under_way();                                                  /* as if the GPU had been lost in this pass */
+    want("[fault] under way: picture -0, pass 0 of 1: 640 x 360 color 122 x1 depth 126 subpass 0, 0 draws (not recorded to its end)\n[fault] picture -0: 0 passes finished, 0 not begun");
+    want("[fault] picture -1: 4 passes finished, 0 not begun");
     want("15 draws, 14 k triangles, 8 indirect, 1 dispatches");
     want("color 0 x0 depth 126 samples 1: 1.0 passes, 4 draws, 8 k triangles");
     want("color 122 x1 depth 126 samples 1: 1.0 passes, 8 draws, 2 k triangles, 7 indirect");
